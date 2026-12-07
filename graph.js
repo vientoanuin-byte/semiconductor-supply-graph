@@ -25,6 +25,9 @@ function fit(){pan={x:0,y:0};scale=1;updateCamera();}
 function zoom(k,x=500,y=320){const z=Math.min(9,Math.max(.35,scale*k));pan={x:x-(x-pan.x)*z/scale,y:y-(y-pan.y)*z/scale};scale=z;updateCamera();}
 function point(ev){const p=$('graph').createSVGPoint();p.x=ev.clientX;p.y=ev.clientY;return p.matrixTransform($('graph').getScreenCTM().inverse());}
 function setScene(id){
+ document.body.classList.toggle('atlas',id==='clusters');
+ $('candidates').disabled=id==='clusters';
+ if(id==='clusters'){scene=id;fit();renderAtlas('N25');return;}
  scene=id;scenario=null;let ids;
  if(id==='all')ids=[...nodes.keys()];
  else if(id==='lith'||id==='test'){const products=id==='lith'?['N20','N21','N22','N105']:['N79','N80'];ids=[...products,...products.flatMap(k=>data.products[k].suppliers),...(id==='lith'?['N19','N25']:['N120','N78'])];}
@@ -95,15 +98,81 @@ function details(item){
  else{if(e.type==='candidate'){add(box,'p',e.meta.evidence+' 根据产品投入关系推导。');add(box,'p',nodes.get(e.meta.upstream)?.name+' → '+nodes.get(e.meta.downstream)?.name);for(const [id,firm] of [[e.meta.upstream,e.a],[e.meta.downstream,e.b]]){const m=data.products[id]?.markets[firm];if(m)add(box,'p',(m.year||'年份未记录')+' · '+(m.share===''?'份额未记录':m.share+'%'));}}reference(box,e.type==='stage'?'inputs.csv':'sequence.csv');}
 }
 function startDrag(ev,id){if(ev.button!==0)return;ev.stopPropagation();const p=point(ev);drag={id,p,initial:p,moved:false,pointer:ev.pointerId};$('graph').setPointerCapture(ev.pointerId);}
-$('graph').onpointerdown=ev=>{if(!ev.target.closest('.edge'))startDrag(ev,null);};
+$('graph').onpointerdown=ev=>{if(!ev.target.closest('.edge,.cluster'))startDrag(ev,null);};
 $('graph').onpointermove=ev=>{if(!drag||ev.pointerId!==drag.pointer)return;const p=point(ev);if(!drag.moved&&Math.hypot(p.x-drag.initial.x,p.y-drag.initial.y)<4)return;drag.moved=true;const dx=p.x-drag.p.x,dy=p.y-drag.p.y;if(drag.id){const a=pos.get(drag.id);a.x+=dx/scale;a.y+=dy/scale;draw();}else{pan.x+=dx;pan.y+=dy;updateCamera();}drag.p=p;};
 $('graph').onpointerup=()=>{if(drag?.id&&!drag.moved)choose(drag.id);drag=null;};
 $('graph').onpointercancel=()=>drag=null;
 $('graph').addEventListener('wheel',ev=>{ev.preventDefault();const p=point(ev);zoom(Math.exp(-ev.deltaY*.0016),p.x,p.y);},{passive:false});
-$('plus').onclick=()=>zoom(1.3);$('minus').onclick=()=>zoom(1/1.3);$('fit').onclick=()=>{layout();fit();draw();};
+$('plus').onclick=()=>zoom(1.3);$('minus').onclick=()=>zoom(1/1.3);$('fit').onclick=()=>{fit();if(scene!=='clusters'){layout();draw();}};
 document.querySelectorAll('[data-scene]').forEach(b=>b.onclick=()=>setScene(b.dataset.scene));
 $('candidates').onchange=()=>{if(nodes.has(scene))setScene(scene);else{if(selected?.type==='candidate'&&!$('candidates').checked)selected=[...shown][0];draw();details(selected);}};
 $('search').oninput=()=>{const term=$('search').value.toLowerCase().trim(),box=$('results');box.replaceChildren();if(!term)return;const found=[...nodes.values()].filter(n=>[n.id,n.name,n.meta.name,...(n.meta.aliases||[])].some(v=>v&&v.toLowerCase().includes(term))).slice(0,30);
  for(const n of found)add(box,'button',n.name+' · '+n.id).onclick=()=>{box.replaceChildren();$('search').value='';setScene(n.id);};if(!found.length)add(box,'span','未找到匹配节点');};
 $('search').onkeydown=ev=>{if(ev.key==='Enter')$('results').querySelector('button')?.click();if(ev.key==='Escape')$('results').replaceChildren();};
-setScene('lith');
+
+// Fixed positions keep the production stages legible when the selection changes.
+const atlasPositions={N7:[101,200],N0:[192,326],unplaced:[112,513],
+ N46:[386,155],N117:[545,157],N25:[442,323],N57:[682,393],
+ N118:[329,462],N35:[568,483],N16:[432,561],N69:[845,254],N78:[833,472]};
+const groups=data.stages.flatMap(stage=>stage.processes.map(p=>{
+ const firms=new Set(p.products.flatMap(k=>data.products[k.product].suppliers));
+ const [x,y]=atlasPositions[p.id];
+ return {...p,stage:stage.name,firms,x,y,r:11+9*Math.sqrt(firms.size)};
+}));
+const regionNames={USA:'美国',JPN:'日本',NLD:'荷兰',DEU:'德国',CHN:'中国大陆',TWN:'中国台湾',KOR:'韩国',SGP:'新加坡',GBR:'英国',FRA:'法国',ITA:'意大利',ISR:'以色列',AUT:'奥地利',CHE:'瑞士',CAN:'加拿大',SWE:'瑞典',MYS:'马来西亚',CZE:'捷克',HUN:'匈牙利',BLR:'白俄罗斯',LUX:'卢森堡',EUR:'欧洲'};
+const atlasColor=c=>({USA:'#4f8ab4',JPN:'#cd777a',NLD:'#dd9c55',DEU:'#9384ba',TWN:'#54a69d',CHN:'#bc5947',KOR:'#747eb6'}[c]||palette[c]||'#a2afab');
+function shared(a,b){return [...a.firms].filter(id=>b.firms.has(id));}
+function atlasText(parent,x,y,value,css){const label=svg('text',{x,y,class:css},parent);label.textContent=value;return label;}
+function dotPositions(n,r){
+ // Fill a circular aperture with close-packed, equally sized company marks.
+ const cells=[],limit=Math.ceil(Math.sqrt(n))+1;
+ for(let j=-limit;j<=limit;j++)for(let i=-limit;i<=limit;i++){
+  const x=i+(Math.abs(j)%2)/2,y=j*Math.sqrt(3)/2;cells.push({x,y,d:x*x+y*y});
+ }
+ cells.sort((a,b)=>a.d-b.d);const picked=cells.slice(0,n),spacing=(r-5)/(Math.sqrt(picked[n-1].d)+.5);
+ return picked.sort((a,b)=>a.x-b.x||a.y-b.y).map(p=>({x:p.x*spacing,y:p.y*spacing,r:spacing*.435}));
+}
+function renderAtlas(id,peer=null){
+ const active=groups.find(g=>g.id===id);
+ const related=groups.filter(g=>g!==active&&g.id!=='unplaced').map(g=>({g,ids:shared(active,g)}))
+ .filter(a=>a.ids.length).sort((a,b)=>b.ids.length-a.ids.length||a.g.id.localeCompare(b.g.id)).slice(0,3);
+ const root=$('world');root.replaceChildren();$('title').textContent='供应商的工序分布';$('count').textContent='11 道工序  /  281 家企业  /  另列待归属产品';
+ document.querySelectorAll('[data-scene]').forEach(b=>b.classList.toggle('on',b.dataset.scene==='clusters'));
+ for(const [x,name] of [[43,'设计'],[310,'制造'],[766,'封装与测试']]){
+  svg('line',{x1:x,y1:92,x2:x+28,y2:92,stroke:'#849b94','stroke-width':2},root);
+  atlasText(root,x+36,97,name,'stage-label');
+ }
+ const links=peer?related.filter(v=>v.g.id===peer):related;
+ for(const {g,ids} of links){
+  const dx=g.x-active.x,dy=g.y-active.y,d=Math.hypot(dx,dy);
+  // A shallow arc across the gap; other clusters mask routes behind them.
+  const mx=(g.x+active.x)/2-dy*.12,my=(g.y+active.y)/2+dx*.12;
+  svg('path',{d:'M '+active.x+' '+active.y+' Q '+mx+' '+my+' '+g.x+' '+g.y,fill:'none',stroke:'#799490','stroke-width':1.3+Math.sqrt(ids.length),opacity:.83},root);
+ }
+ for(const g of groups){
+  const isActive=g===active,near=links.find(v=>v.g===g);
+  const group=svg('g',{class:'cluster',transform:'translate('+g.x+' '+g.y+')',tabindex:0,role:'button','aria-label':g.name+'，'+g.firms.size+' 家供应商'},root);
+  const select=()=>renderAtlas(g.id);
+  group.onclick=select;group.onkeydown=ev=>{if(['Enter',' '].includes(ev.key)){ev.preventDefault();select();}};
+  svg('circle',{r:g.r+3,fill:'#f9faf6',stroke:isActive?'#234e4b':near?'#93aba4':'#d7dfd8','stroke-width':isActive?3:1.2,'stroke-dasharray':g.id==='unplaced'?'4 4':'none'},group);
+  const companies=[...g.firms].map(i=>data.companies[i]).sort((a,b)=>a.country.localeCompare(b.country)||a.name.localeCompare(b.name));
+  const dots=dotPositions(companies.length,g.r);
+  companies.forEach((c,i)=>{const dot=dots[i],highlight=peer&&(g.id===peer||isActive);
+   const included=!highlight||(groups.find(v=>v.id===(isActive?peer:id)).firms.has(c.id));
+   const mark=svg('circle',{cx:dot.x,cy:dot.y,r:dot.r,fill:atlasColor(c.country),opacity:included?1:.16},group);
+   svg('title',{},mark).textContent=c.name+' · '+(regionNames[c.country]||c.country)+' · '+g.name;
+  });
+  const title=atlasText(group,0,g.r+22,g.name,'cluster-label');title.setAttribute('text-anchor','middle');
+ }
+ const box=$('detail');box.replaceChildren();add(box,'small',active.stage+'   /   '+(active.id==='unplaced'?'待归属':active.id));add(box,'h2',active.name);
+ const stats=add(box,'div','','atlas-stats');for(const [value,name] of [[active.firms.size,'具名供应商'],[active.products.length,'产品类别']]){const cell=add(stats,'div','');add(cell,'strong',value);add(cell,'small',name);}
+ add(box,'p','一个圆簇对应一道工序，每颗彩色小圆代表一家供应商。同一企业跨工序供货时，会出现在多个簇中。');
+ add(box,'h3','共享供应商最多的工序');add(box,'p','线宽随共同企业数增加。点选下方工序可查看企业名单。','atlas-note');
+ for(const {g,ids} of related){const b=add(box,'button','','overlap');add(b,'span',g.name);add(b,'b',ids.length+' 家');b.onclick=()=>renderAtlas(id,g.id===peer?null:g.id);
+  if(g.id===peer){for(const firm of ids){const n=nodes.get(firm);add(box,'button',n.name,'firm-link').onclick=()=>setScene(firm);}}}
+ if(!related.length)add(box,'p','当前没有与其他已归属工序重合的具名供应商。');
+ add(box,'h3','工序中的产品');for(const p of active.products){const n=nodes.get(p.product);add(box,'button',n.name,'row').onclick=()=>setScene(n.id);}
+ reference(box,'provision.csv');
+ const key=$('key');key.replaceChildren();const codes=new Set(Object.values(data.companies).map(c=>c.country));for(const code of codes){const s=add(key,'span','');add(s,'i','','dot').style.background=atlasColor(code);s.append(regionNames[code]||code||'未记录');}
+}
+setScene('clusters');
