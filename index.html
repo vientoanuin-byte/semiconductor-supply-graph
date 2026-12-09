@@ -2,7 +2,7 @@
 <header><div class="chip" aria-hidden="true">▦</div><div><h1>半导体供应链</h1><div class="subtitle">政策冲击实验台</div></div><div class="status"><b>Neo4j Aura</b><small id="source"></small></div><button id="connect">从 Aura 读取全图</button><input type="file" id="credentials" hidden accept=".txt,.env,text/plain"></header>
 <main><section class="toolbar"><label class="search">⌕ <input id="search" list="matches" placeholder="定位企业、产品、工序或 ID" aria-label="定位节点"><datalist id="matches"></datalist></label><button id="locate">定位</button><button id="fit">适配全图</button><button id="plus" aria-label="放大">＋</button><button id="minus" aria-label="缩小">−</button><span id="inventory"></span></section>
 <div class="body"><section class="network"><div id="panes"><article><div class="figtitle"><b>基准网络</b><small id="basecount"></small></div><div id="base" class="plot"></div></article><article id="comparison" hidden><div class="figtitle"><b>政策情景</b><small id="simcount"></small></div><div id="sim" class="plot"></div></article></div>
-<div class="caption">拖动节点调整位置，拖动画布平移，滚轮缩放。点击节点或关系查看来源。</div>
+<div class="caption">圆簇按工序排列，跨工序企业保留所有连线。企业按总部地域着色，供给线宽反映已知销售份额。拖动节点调整位置，滚轮缩放，点选记录查看依据。</div>
 <div class="key"><strong>企业总部地域</strong><div id="legend"></div></div>
 <div class="lower"><section><h2>生产阶段与工序</h2><div id="steps"></div></section><section><h2>所选记录</h2><div id="detail"></div></section></div></section>
 <aside><h2>政策条件</h2><div class="preset"><button data-demo="one">单项限供</button><button data-demo="exit">企业退出</button><button data-demo="region">地域冲击</button></div><form id="policy">

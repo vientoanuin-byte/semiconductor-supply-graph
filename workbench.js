@@ -58,10 +58,12 @@ function prepare(ns,es){
 function destroyPane(id){const pane=panes.get(id);if(pane){cancelAnimationFrame(pane.frame);pane.handlers.forEach(h=>h.destroy());pane.graph.destroy();panes.delete(id);}el(id).replaceChildren();}
 function attachLabels(id,pane,ns,es,changed){
  const layer=document.createElement('div');layer.className='graph-labels';el(id).append(layer);
- const highlights=es.filter(e=>changed.has(e.id));
- const local=highlights.length>0&&highlights.length<=8?highlights:[];
- const special=new Set(local.flatMap(e=>[e.a,e.b]));
+ const hits=active?.hits||[];
+ const special=new Set(hits.length<=8?hits.flatMap(e=>[e.a,e.b]):[]);
+ const local=hits.length<=8?es.filter(e=>changed.has(e.id)):[];
  const marks=[];
+ const loose=text(layer,'span','工序待归属');loose.className='graph-label';
+ marks.push({tag:loose,point:{x:anchors.unplaced[0],y:anchors.unplaced[1]},offset:8});
  for(const n of ns){
    if(!['Process','Stage'].includes(n.kind)&&!special.has(n.id)&&n.id!==selection)continue;
    const tag=text(layer,'span',nameOf(n.id));tag.className='graph-label '+(n.kind==='Stage'?'major ':'')+(special.has(n.id)?'subject':'');
@@ -75,7 +77,7 @@ function attachLabels(id,pane,ns,es,changed){
    const key=[zoom,pan.x,pan.y,w,h,coordinateVersion].join('|');
    if(key!==previous){
      previous=key;
-     for(const m of marks){let p=coords.get(m.a);if(m.b){const q=coords.get(m.b);p={x:(p.x+q.x)/2,y:(p.y+q.y)/2};}
+     for(const m of marks){let p=m.point||coords.get(m.a);if(m.b){const q=coords.get(m.b);p={x:(p.x+q.x)/2,y:(p.y+q.y)/2};}
        const x=(p.x-pan.x)*zoom+w/2,y=(p.y-pan.y)*zoom+h/2+m.offset;
        m.tag.style.left=x+'px';m.tag.style.top=y+'px';m.tag.hidden=x<-50||y<0||x>w+50||y>h-10;
      }
@@ -99,13 +101,13 @@ function renderPane(id,ns,es,changed=new Set()){
  const localEdges=new Map(es.map(e=>[e.id,e]));
  const syncDrag=moved=>{for(const n of moved){const p=graph.getPositionById(n.id);coords.set(n.id,{x:p.x,y:p.y});for(const pane of panes.values())if(pane.graph!==graph&&pane.ids.has(n.id))pane.graph.setNodePositions([{id:n.id,x:p.x,y:p.y}]);}coordinateVersion++;};
  drag.updateCallback('onDrag',syncDrag);drag.updateCallback('onDragEnd',syncDrag);
- click.updateCallback('onNodeClick',n=>inspectNode(byId.get(n.id)));
+ click.updateCallback('onNodeClick',n=>inspectNode(byId.get(n.id),es,id==='sim'?'政策情景':'基准网络'));
  click.updateCallback('onRelationshipClick',r=>inspectEdge(localEdges.get(r.id)));
  const pane={graph,handlers,ids:new Set(ns.map(n=>n.id))};panes.set(id,pane);attachLabels(id,pane,ns,es,changed);
- requestAnimationFrame(()=>{if(panes.get(id)?.graph===graph)graph.fit(nn.map(n=>n.id),{animated:false});});
+ if(!active)requestAnimationFrame(()=>{if(panes.get(id)?.graph===graph)graph.fit(nn.map(n=>n.id),{animated:false});});
 }
-function inspectNode(n){
- if(!n)return;selection=n.id;const d=el('detail');d.replaceChildren();text(d,'strong',nameOf(n.id)+' · '+n.id);text(d,'p',kinds[n.kind]+(n.hq?' · 总部地域 '+(geography[n.hq]?.[0]||n.hq):''));
+function inspectNode(n,edges=model.edges,side='基准网络'){
+ if(!n)return;selection=n.id;const d=el('detail');d.replaceChildren();text(d,'strong',nameOf(n.id)+' · '+n.id);text(d,'p',side+' · '+kinds[n.kind]+(n.hq?' · 总部地域 '+(geography[n.hq]?.[0]||n.hq):''));
  const m=seed.meta[n.id]||{};
  if(m.aliases?.length)text(d,'p','别名 · '+m.aliases.join('、'));
  if(n.kind==='Product'){
@@ -113,9 +115,9 @@ function inspectNode(n){
    for(const p of area(n.id))text(d,'p',p.stage+' / '+p.process+' · '+p.path.map(nameOf).join(' → '));
    if(m.description){const more=text(d,'details','');text(more,'summary','产品说明');text(more,'p',m.description);}
  }
- if(n.kind==='Company'){const paths=new Set(supplies.filter(e=>e.a===n.id).flatMap(e=>area(e.b).map(p=>p.stage+' / '+p.process)));text(d,'p',[...paths].join('、'));}
+ if(n.kind==='Company'){const paths=new Set(edges.filter(e=>e.t==='SUPPLIES'&&e.a===n.id).flatMap(e=>area(e.b).map(p=>p.stage+' / '+p.process)));text(d,'p',[...paths].join('、'));}
  if(n.kind==='Process'){for(const [t,edges] of [['前序',model.edges.filter(e=>e.t==='NEXT_PROCESS'&&e.b===n.id).map(e=>e.a)],['后序',model.edges.filter(e=>e.t==='NEXT_PROCESS'&&e.a===n.id).map(e=>e.b)]])text(d,'p',t+' · '+(edges.map(nameOf).join('、')||'原表未列出'));}
- const neighbors=model.edges.filter(e=>e.a===n.id||e.b===n.id);const more=text(d,'details','');text(more,'summary','关联记录（'+neighbors.length+'）');for(const e of neighbors){const b=text(more,'button',relations[e.t]+' · '+nameOf(e.a===n.id?e.b:e.a));b.onclick=()=>inspectEdge(e);}
+ const neighbors=edges.filter(e=>e.a===n.id||e.b===n.id);const more=text(d,'details','');text(more,'summary','关联记录（'+neighbors.length+'）');for(const e of neighbors){const b=text(more,'button',relations[e.t]+' · '+nameOf(e.a===n.id?e.b:e.a));b.onclick=()=>inspectEdge(e);}
 }
 function inspectEdge(e){if(!e)return;const d=el('detail');d.replaceChildren();text(d,'strong',relations[e.t]);text(d,'p',nameOf(e.a)+' → '+nameOf(e.b));
  if(e.t==='SUPPLIES')text(d,'p',(e.year||'年份未记录')+' · '+(e.pct==null?'基准份额未记录':'基准销售份额 '+e.pct+'%')+(e.available==null?'':' · 情景可用 '+e.available.toFixed(2)+'%'));
@@ -147,6 +149,16 @@ function preview(){
  el('strength').value=r.rate+'%';const {firms,hits}=targets(r);
  el('preview').textContent=(r.exit?'将移出 '+firms.size+' 家企业，涉及 ':'命中 ')+hits.length+' 条供给记录。';
 }
+function countOrigins(records,markets){
+ const origins=new Map();
+ for(const e of records){
+   const key=e.b+'|'+e.year,hq=byId.get(e.a)?.hq;
+   if(!hq||!markets.has(key))continue;
+   if(!origins.has(key))origins.set(key,new Set());
+   origins.get(key).add(hq);
+ }
+ return origins;
+}
 function simulate(r){
  const {firms,hits}=targets(r),changed=new Set(hits.map(e=>e.id)),cut=new Set(),markets=new Map(),survivingGroups=new Map();
  const removed=r.exit?firms:new Set();
@@ -157,6 +169,7 @@ function simulate(r){
    if(match){const key=e.b+'|'+e.year,m=markets.get(key)||{id:e.b,year:e.year||'',loss:0,unknown:0,edges:0};m.edges++;if(e.pct==null)m.unknown++;else m.loss+=Number(e.pct)*r.rate/100;markets.set(key,m);}
    return active?[match?{...e,available:e.pct==null?null:Number(e.pct)*(1-r.rate/100)}:e]:[];
  });
+ for(const e of remaining)cut.delete(e.a+'|'+e.b);
  const other=model.edges.filter(e=>e.t!=='SUPPLIES'&&!removed.has(e.a)&&!removed.has(e.b)).flatMap(e=>{
    if(e.t==='CANDIDATE_INPUT'&&(cut.has(e.a+'|'+e.up)||cut.has(e.b+'|'+e.down)))return [];
    if(e.t==='SHARES_SUPPLIERS'&&cut.size){const ids=(e.companies||[]).filter(id=>survivingGroups.get(e.a)?.has(id)&&survivingGroups.get(e.b)?.has(id));return ids.length?[{...e,companies:ids,n:ids.length}]:[];}
@@ -164,7 +177,18 @@ function simulate(r){
  });
  const remainingMarkets=new Set(remaining.map(e=>e.b+'|'+e.year));
  const isolated=[...markets.keys()].filter(key=>!remainingMarkets.has(key)).length;
+ const before=countOrigins(supplies,markets),after=countOrigins(remaining,markets);
+ for(const [key,m] of markets){m.originsBefore=before.get(key)?.size||0;m.originsAfter=after.get(key)?.size||0;}
  return {rule:r,hits,changed,isolated,nodes:model.nodes.filter(n=>!removed.has(n.id)),edges:[...remaining,...other],markets:[...markets.values()].sort((a,b)=>b.loss-a.loss)};
+}
+function fitComparison(ids){
+ const points=ids.map(id=>coords.get(id)).filter(Boolean);
+ if(!points.length)return;
+ const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
+ const x1=Math.min(...xs),x2=Math.max(...xs),y1=Math.min(...ys),y2=Math.max(...ys);
+ const width=Math.min(el('base').clientWidth,el('sim').clientWidth),height=Math.min(el('base').clientHeight,el('sim').clientHeight);
+ const zoom=Math.min(1.65,width/(x2-x1+155),height/(y2-y1+155))*window.devicePixelRatio;
+ panes.forEach(p=>p.graph.setZoomAndPan(zoom,(x1+x2)/2,(y1+y2)/2));
 }
 function apply(){
  preview();
@@ -172,15 +196,13 @@ function apply(){
  renderPane('base',model.nodes,model.edges,active.changed);
  renderPane('sim',active.nodes,active.edges,active.changed);el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
  const focus=active.hits.length>0&&active.hits.length<=8?[...new Set(active.hits.flatMap(e=>[e.a,e.b]))]:model.nodes.map(n=>n.id);
- requestAnimationFrame(()=>{
-   if(!active)return;
-   const base=panes.get('base').graph; base.fit(focus,{animated:false,maxZoom:1.8});
-   const p=base.getPan();panes.get('sim').graph.setZoomAndPan(base.getScale(),p.x,p.y);
- });
+ requestAnimationFrame(()=>{if(active)fitComparison(focus);});
  const box=el('summary');box.replaceChildren();const {markets,rule}=active;
  text(box,'p',[rule.exit?'节点退出':'供给收缩 '+rule.rate+'%',rule.region,rule.firm&&nameOf(rule.firm),rule.product&&nameOf(rule.product),rule.process&&nameOf(rule.process),rule.year].filter(Boolean).join(' · '));
  text(box,'p',active.hits.length+' 条供给记录命中，'+markets.filter(m=>m.loss>30+1e-8).length+' 个产品－年份的已知暴露超过 30%。');
  text(box,'p',active.isolated+' 个产品－年份失去全部已列名供给关系。');
+ const multiBefore=markets.filter(m=>m.originsBefore>=2).length,multiAfter=markets.filter(m=>m.originsAfter>=2).length;
+ text(box,'p','命中的 '+markets.length+' 个产品－年份中，至少有两个总部地域供货的数量：'+multiBefore+' → '+multiAfter+'。');
  const table=text(box,'table','');for(const m of markets.slice(0,5)){const tr=text(table,'tr','');text(tr,'td',nameOf(m.id)+' '+m.year);text(tr,'td',m.loss.toFixed(2)+'%');}
  text(box,'p','暴露按原全球销售份额计。'+(markets.some(m=>m.unknown)?'部分份额缺失，已知暴露为下界。':''));
 }
@@ -195,13 +217,13 @@ document.querySelectorAll('[data-demo]').forEach(button=>button.onclick=()=>{
  el('firm').value=type==='region'?'':'P175';el('product').value=type==='one'?'N80':'';
  el('process').value='';el('year').value='2025';el('rate').value=50;preview();
 });
-el('fit').onclick=()=>panes.forEach(p=>p.graph.fit([...p.ids],{animated:false}));
+el('fit').onclick=()=>active?fitComparison(model.nodes.map(n=>n.id)):panes.forEach(p=>p.graph.fit([...p.ids],{animated:false}));
 for(const [id,factor] of [['plus',1.35],['minus',1/1.35]])el(id).onclick=()=>panes.forEach(p=>p.graph.setZoom(p.graph.getScale()*factor));
 function search(){const v=el('search').value.trim().toLowerCase();if(!v)return;
  const found=byId.get(el('search').value.split(' · ')[0])||model.nodes.find(n=>[n.id,n.name,nameOf(n.id),...(seed.meta[n.id]?.aliases||[])].some(x=>x.toLowerCase().includes(v)));
  if(found)locate(found.id);else el('detail').textContent='没有匹配节点。';}
 el('locate').onclick=search;el('search').onkeydown=e=>{if(e.key==='Enter')search();};
-el('export').onclick=()=>{if(!active)return;const lines=[['产品ID','产品','年份','已知暴露(%)','命中关系数','缺失份额数','冲击条件'],...active.markets.map(m=>[m.id,nameOf(m.id),m.year,m.loss.toFixed(3),m.edges,m.unknown,JSON.stringify(active.rule)])];
+el('export').onclick=()=>{if(!active)return;const lines=[['产品ID','产品','年份','已知暴露(%)','命中关系数','缺失份额数','基准供应商总部地域数','情景供应商总部地域数','冲击条件'],...active.markets.map(m=>[m.id,nameOf(m.id),m.year,m.loss.toFixed(3),m.edges,m.unknown,m.originsBefore,m.originsAfter,JSON.stringify(active.rule)])];
  const csv=lines.map(l=>l.map(x=>'"'+String(x).replaceAll('"','""')+'"').join(',')).join('\r\n');
  const u=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='政策冲击明细.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);};
 el('connect').onclick=()=>el('credentials').click();
