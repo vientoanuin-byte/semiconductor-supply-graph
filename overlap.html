@@ -1,11 +1,8 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>工序间的共同供应商 · Neo4j 查询图</title><link rel="stylesheet" href="graph.css?v=clusters1">
-<style>
-.bar,.foot{display:flex;align-items:center;flex-wrap:wrap;gap:12px;background:white;padding:14px 20px}.bar select,.bar button{font:inherit;border:1px solid #b4c9c0;border-radius:5px;padding:5px 10px;color:#234a46;background:white}.bar button{cursor:pointer}.stage-view{display:grid;grid-template-columns:minmax(0,1fr) 300px;background:#fafbf7;border-block:1px solid #cad6cf}.stage-view svg{width:100%;max-height:65vh;min-height:320px}.stage-view aside{max-height:65vh}.foot{font-size:13px;color:#49645c}.tag{display:inline-block;margin:4px;padding:4px 8px;border-radius:6px;background:#e6eeea}.peer{cursor:pointer}.peer:focus circle:first-child{stroke-width:4px}.bar output{font-size:13px;color:#45645b}.bar label{font-weight:600}details{margin:12px 0}pre{overflow:auto;padding:14px;background:white}
-@media(max-width:760px){.stage-view{grid-template-columns:1fr}.stage-view svg{min-height:240px}}
-</style>
-<header><h1>工序间的共同供应商</h1><a class="legacy" href="index.html">返回供应链全图 ↗</a></header>
-<main><div class="bar"><label for="process">选择工序</label><select id="process"></select><button id="refresh">从 Aura 实时查询</button><input type="file" accept=".txt,.env,text/plain" id="credentials" hidden><output id="status" aria-live="polite">正在读取已发布结果…</output></div>
-<div class="stage-view"><svg id="chart" viewBox="0 0 820 500" role="group" aria-label="共享供应商最多的三道相邻工序"></svg><aside id="panel"></aside></div>
-<div class="foot">每条线的数字是两道工序共享的企业数。点击相邻工序查看企业名单。</div>
-<details><summary>数据和查询方式</summary><p>默认展示从 Neo4j Aura 导出的结果。实例所有者可以选择本机的 Neo4j 连接文件，页面将凭据用于向该实例发起一次 HTTPS 查询。凭据只在本次请求中使用。更新仅在当前页面生效。</p><pre id="statement"></pre><a href="https://neo4j.com/docs/aura/connecting-applications/query-api/">Aura Query API 文档 ↗</a></details></main>
-<script src="aura.js"></script></html>
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>工序对照 · 半导体供应链图谱</title><link rel="icon" href="atlas-mark.png"><link rel="stylesheet" href="workbench.css?v=matrix1"><link rel="stylesheet" href="overlap.css?v=matrix1"></head>
+<body class="overlap"><header><img class="atlas-mark" src="atlas-mark.png" alt=""><div><h1>半导体供应链图谱</h1><div class="subtitle">产业网络与政策冲击</div></div><nav class="atlas-nav" aria-label="主导航"><a href="index.html">供应链全图</a><a href="overlap.html" aria-current="page">工序对照</a></nav><div class="status"><b>Neo4j Aura</b><small id="status" role="status">读取工序关系…</small></div><button id="refresh">连接数据库</button><input type="file" id="credentials" hidden accept=".txt,.env,text/plain"></header>
+<main><div class="overlap-title"><div><h2>工序间的共同供应商</h2><p>每个格子对应两道工序。点选交叉格，查看同时向这两道工序提供产品的企业。</p></div><label>定位工序 <select id="process"></select></label></div>
+<div class="matrix-layout"><section class="matrix-card"><div class="matrix-heading"><h3>共同供应商家数</h3><span id="scale-key"></span></div><div class="matrix-scroll"><table id="chart" aria-label="工序共同供应商矩阵"></table></div></section>
+<aside id="panel" aria-live="polite"></aside></div>
+<details class="matrix-method"><summary>数据与查询方式</summary><p>共同供应商指在数据中向两道工序所用产品提供供给的同一家企业。格子按不同企业计数，合并快照所含年份。点击企业可返回全图查看供给记录和年份。空格用短横线表示，两道工序没有记录到共同企业。</p><pre id="statement"></pre><a href="https://eto.tech/dataset-docs/chipexplorer/">ETO 数据说明 ↗</a></details>
+</main><script src="aura.js?v=matrix1"></script></body></html>

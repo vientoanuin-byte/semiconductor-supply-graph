@@ -19,7 +19,7 @@ function text(parent,tag,value){const n=document.createElement(tag);n.textConten
 function prepare(ns,es){
  const ids=new Set(ns.map(n=>n.id));
  if(!ids.size||ids.size!==ns.length||es.some(e=>!ids.has(e.a)||!ids.has(e.b)))throw Error('节点或关系不完整。');
- stopSpring();restoreLayout();
+ stopSpring();restoreLayout();restoreExitPositions();
  model={nodes:ns,edges:es.map((e,i)=>({...e,id:'edge'+i}))};
  byId=new Map(ns.map(n=>[n.id,n]));supplies=model.edges.filter(e=>e.t==='SUPPLIES');
  const groups=new Map(), votes=new Map();
@@ -109,11 +109,28 @@ function simulate(r){
    if(e.t==='SHARES_SUPPLIERS'&&cut.size){const ids=(e.companies||[]).filter(id=>survivingGroups.get(e.a)?.has(id)&&survivingGroups.get(e.b)?.has(id));return ids.length?[{...e,companies:ids,n:ids.length}]:[];}
    return [e];
  });
- const remainingMarkets=new Set(remaining.map(e=>e.b+'|'+e.year));
- const isolated=[...markets.keys()].filter(key=>!remainingMarkets.has(key)).length;
+ const suppliersByMarket=records=>{
+   const groups=new Map();
+   for(const e of records){
+     const key=e.b+'|'+e.year;
+     if(!markets.has(key))continue;
+     if(!groups.has(key))groups.set(key,new Set());
+     groups.get(key).add(e.a);
+   }
+   return groups;
+ };
+ const beforeFirms=suppliersByMarket(supplies),afterFirms=suppliersByMarket(remaining);
+ const lostProducts=new Set(),survivingEdges=new Set();
+ for(const [key,m] of markets){
+   m.beforeFirms=beforeFirms.get(key).size;
+   m.afterFirms=afterFirms.get(key)?.size||0;
+   if(!m.afterFirms)lostProducts.add(m.id);
+ }
+ if(r.exit)for(const e of remaining)if(markets.has(e.b+'|'+e.year))survivingEdges.add(e.id);
+ const isolated=[...markets.values()].filter(m=>!m.afterFirms).length;
  const before=countOrigins(supplies,markets),after=countOrigins(remaining,markets);
  for(const [key,m] of markets){m.originsBefore=before.get(key)?.size||0;m.originsAfter=after.get(key)?.size||0;}
- return {rule:r,hits,changed,isolated,nodes:model.nodes.filter(n=>!removed.has(n.id)),edges:[...remaining,...other],markets:[...markets.values()].sort((a,b)=>b.loss-a.loss)};
+ return {rule:r,hits,changed,removed,lostProducts,survivingEdges,isolated,nodes:model.nodes.filter(n=>!removed.has(n.id)),edges:[...remaining,...other],markets:[...markets.values()].sort((a,b)=>a.afterFirms-b.afterFirms||b.loss-a.loss)};
 }
 function fitComparison(ids){
  const points=ids.map(id=>coords.get(id)).filter(Boolean);
@@ -125,15 +142,37 @@ function fitComparison(ids){
  const zoom=Math.max(.02,Math.min(1.65,Math.max(45,width-112)/(x2-x1+100),Math.max(45,height-84)/(y2-y1+100)))*window.devicePixelRatio;
  panes.forEach(p=>p.graph.setZoomAndPan(zoom,(x1+x2)/2,(y1+y2)/2));
 }
+let exitPositions=null;
+function restoreExitPositions(){
+ if(!exitPositions)return;
+ for(const [id,point] of exitPositions)coords.set(id,point);
+ exitPositions=null;
+}
+function arrangeExit(result){
+ const products=[...new Set(result.markets.map(m=>m.id))],firm=[...result.removed][0];
+ const peers=new Set(result.edges.filter(e=>result.survivingEdges.has(e.id)).map(e=>e.a));
+ const slots=new Map([[firm,{x:-138,y:0}]]);
+ products.forEach((id,i)=>slots.set(id,{x:140,y:(i-(products.length-1)/2)*76}));
+ [...peers].forEach((id,i)=>slots.set(id,{x:-240,y:(i-(peers.size-1)/2)*44+(i>=peers.size/2?24:-24)}));
+ exitPositions=new Map([...slots.keys()].map(id=>[id,coords.get(id)]));
+ for(const [id,point] of slots)coords.set(id,point);
+}
 function apply(){
  preview();
- clearViewHistory();stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=false;panelToggle('filters','filter-panel',false);
+ clearViewHistory();stopSpring();restoreLayout();restoreExitPositions();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=false;panelToggle('filters','filter-panel',false);
  active=simulate(readRule());el('comparison').hidden=false;el('panes').classList.add('split');el('result').hidden=false;
+ if(active.rule.exit&&active.removed.size===1)arrangeExit(active);
  renderPane('base',model.nodes,model.edges,active.changed);
- renderPane('sim',active.nodes,active.edges,active.changed);el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
+ el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
+ renderPane('sim',active.nodes,active.edges,active.rule.exit?active.survivingEdges:active.changed);el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
+ document.querySelector('.workspace').classList.toggle('exit-mode',active.rule.exit);
  const affected=new Set(active.hits.flatMap(e=>[e.a,e.b]));
  if(active.rule.exit)targets(active.rule).firms.forEach(id=>affected.add(id));
  const focusIds=affected.size?[...affected]:model.nodes.map(n=>n.id);
+ if(active.rule.exit&&active.removed.size===1){
+   const extra=active.edges.filter(e=>active.survivingEdges.has(e.id)).map(e=>e.a);
+   focusIds.push(...new Set(extra));
+ }
  fitComparison(focusIds);
  const box=el('summary');box.replaceChildren();const {markets,rule}=active;
  text(box,'p',[rule.exit?'节点退出':'供给收缩 '+rule.rate+'%',rule.region,rule.firm&&nameOf(rule.firm),rule.product&&nameOf(rule.product),rule.process&&nameOf(rule.process),rule.year].filter(Boolean).join(' · '));
@@ -141,11 +180,16 @@ function apply(){
  text(box,'p',active.isolated+' 个产品－年份失去全部已列名供给关系。');
  const multiBefore=markets.filter(m=>m.originsBefore>=2).length,multiAfter=markets.filter(m=>m.originsAfter>=2).length;
  text(box,'p','命中的 '+markets.length+' 个产品－年份中，至少有两个总部地域供货的数量：'+multiBefore+' → '+multiAfter+'。');
- const table=text(box,'table','');for(const m of markets.slice(0,5)){const tr=text(table,'tr','');text(tr,'td',nameOf(m.id)+' '+m.year);text(tr,'td',m.loss.toFixed(2)+'%');}
+ const output=text(box,'details','');output.open=true;text(output,'summary','产品影响明细 · '+markets.length);
+ const table=text(output,'table',''),head=text(table,'tr','');
+ for(const title of ['产品 / 年份','列名企业','已知暴露'])text(head,'th',title);
+ for(const m of markets){const tr=text(table,'tr','');if(!m.afterFirms)tr.className='lost-market';text(tr,'td',nameOf(m.id)+' '+(m.year||'年份未列'));text(tr,'td',m.beforeFirms+' → '+m.afterFirms);text(tr,'td',Number(m.loss.toFixed(2))+'%');}
  text(box,'p','暴露按原全球销售份额计。'+(markets.some(m=>m.unknown)?'部分份额缺失，已知暴露为下界。':''));
+ el('result').parentElement.scrollTop=0;
 }
 function reset(){
- clearViewHistory();stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=true;
+ document.querySelector('.workspace').classList.remove('exit-mode');
+ clearViewHistory();stopSpring();restoreLayout();restoreExitPositions();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=true;
  active=null;el('comparison').hidden=true;el('panes').classList.remove('split');el('result').hidden=true;destroyPane('sim');
  renderPane('base',model.nodes,model.edges);el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
 }
@@ -173,3 +217,24 @@ el('credentials').onchange=async e=>{
 };
 el('source').textContent='公开全图快照 · '+new Date(seed.timestamp).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'});
 wireCommands();prepare(seed.nodes,seed.edges);
+const entry=new URLSearchParams(location.search),companyName=entry.get('company');
+if(companyName){
+ const company=model.nodes.find(n=>n.kind==='Company'&&n.name===companyName);
+ if(company){
+   selectNode(company.id,'base',true);
+   const processIds=(entry.get('processes')||'').split(',').filter(id=>byId.get(id)?.kind==='Process');
+   const p=panes.get('base'),related=chainPaths(company.id,p).filter(path=>path.some(id=>processIds.includes(id)));
+   if(related.length){
+     const box=document.createElement('section');box.className='pair-routes';
+     text(box,'h3',processIds.map(nameOf).join(' × '));
+     for(const process of processIds){
+       const matching=related.filter(path=>path.includes(process));
+       for(const path of matching){
+         const edges=path.slice(1).flatMap((to,i)=>(p.out.get(path[i])||[]).filter(e=>e.b===to&&(e.t==='SUPPLIES'||pathTypes.has(e.t))));
+         action(box,path.slice(1,path.indexOf(process)+1).map(nameOf).join(' → '),()=>inspectPath(path,edges,'base',true)).className='record';
+       }
+     }
+     el('detail').querySelector('.tools').after(box);
+   }
+ }else{el('search').value=companyName;runQuery(null,companyName);}
+}

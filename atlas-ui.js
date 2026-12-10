@@ -82,14 +82,27 @@ function wireAtlasUI(){
  el('help-close').onclick=()=>help.close();el('show-terms').onclick=()=>{terms=true;display();};el('show-guide').onclick=()=>{terms=false;display();};
  el('back-view').onclick=backView;
  el('ask-firm').onclick=()=>selectNode('P88','base',true);el('ask-product').onclick=()=>selectNode('N20','base',true);el('ask-stage').onclick=()=>selectNode('S2','base');
- let idle=performance.now(),hintIndex=0;
+ let idle=performance.now(),hintIndex=0,pulse=null;
  const hints=el('idle-hints');hints.checked=pref('idleHints')!=='off';
  hints.onchange=()=>savePref('idleHints',hints.checked?'on':'off');
- for(const type of ['pointermove','pointerdown','keydown','wheel'])document.addEventListener(type,()=>{idle=performance.now();},{passive:true});
+ function stopPulse(){idle=performance.now();pulse?.remove();pulse=null;}
+ for(const type of ['pointermove','pointerdown','keydown','wheel','scroll','visibilitychange'])document.addEventListener(type,stopPulse,{capture:true,passive:true});
+ window.addEventListener('resize',stopPulse);reduceMotion.addEventListener('change',stopPulse);
  setInterval(()=>{
-   if(focus||active||document.hidden||help.open||!hints.checked||reduceMotion.matches||performance.now()-idle<4500)return;
-   const titles=[...el('base').querySelectorAll('button.cluster-title:not([hidden])')];if(!titles.length)return;
-   titles[hintIndex++%titles.length].animate([{backgroundColor:'#f8faf1'},{backgroundColor:'#deeddd'},{backgroundColor:'#f8faf1'}],{duration:760});
- },5000);
+   if(focus||active||document.hidden||help.open||!hints.checked||reduceMotion.matches||performance.now()-idle<5000)return;
+   const host=el('base'),p=panes.get('base'),w=host.clientWidth,h=host.clientHeight;
+   const inside=q=>q.x>22&&q.y>20&&q.x<w-22&&q.y<h-35;
+   const edges=(p?.strokes||[]).filter(s=>s.e.t==='SUPPLIES'&&s.len>45&&s.points.every(inside));
+   if(!edges.length)return;
+   idle=performance.now();const s=edges[(hintIndex++*17)%edges.length],a=s.points[0],b=s.points.at(-1);
+   pulse=text(host,'div','');pulse.className='supply-pulse';pulse.setAttribute('aria-hidden','true');
+   const line=text(pulse,'i',''),caption=text(pulse,'span',nameOf(s.e.b));
+   const length=Math.hypot(b.x-a.x,b.y-a.y);
+   line.style.cssText='left:'+a.x+'px;top:'+a.y+'px;width:'+length+'px;rotate:'+Math.atan2(b.y-a.y,b.x-a.x)+'rad';
+   caption.style.left=Math.max(72,Math.min(w-72,b.x))+'px';caption.style.top=(b.y+8)+'px';
+   const current=pulse;line.animate([{transform:'scaleX(0)',opacity:0},{offset:.16,opacity:.85},{offset:.7,transform:'scaleX(1)',opacity:.85},{transform:'scaleX(1)',opacity:0}],1400);
+   caption.animate([{opacity:0},{offset:.48,opacity:0},{offset:.68,opacity:1},{offset:.83,opacity:1},{opacity:0}],1600);
+   setTimeout(()=>{current.remove();if(pulse===current)pulse=null;},1600);
+ },350);
 }
 

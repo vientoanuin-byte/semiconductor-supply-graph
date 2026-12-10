@@ -24,39 +24,53 @@ function applyRows(rows) {
   get('process').value = records.has(current) ? current : records.has('N25') ? 'N25' : records.keys().next().value;
   draw();
 }
-function mark(parent,tag,attrs,text='') {
-  const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
-  for (const [k,v] of Object.entries(attrs)) n.setAttribute(k,v);
-  n.textContent=text;parent.append(n);return n;
+const processOrder=['N7','N0','N117','N118','N25','N35','N46','N16','N57','N69','N78'];
+const palette=['#eff2ea','#dbebde','#bbd8c5','#83b49b','#4b8b71','#245d4c'];
+function item(parent,tag,value){
+  const n=document.createElement(tag);n.textContent=value;parent.append(n);return n;
 }
-function label(parent,x,y,text,size,color) {
-  return mark(parent,'text',{x,y,'text-anchor':'middle',fill:color,'font-size':size,'font-weight':600},text);
-}
-function draw(selected=0) {
-  const p=records.get(get('process').value), peers=p.neighbors.slice(0,3);
-  const chart=get('chart'), panel=get('panel');
-  chart.replaceChildren();panel.replaceChildren();
-  const points=[[585,113],[625,265],[540,408]];
-  peers.forEach((n,i)=>{
-    const [x,y]=points[i], active=i===selected, color=active?'#285b51':'#8ca79d';
-    mark(chart,'line',{x1:227,y1:245,x2:x,y2:y,stroke:color,'stroke-width':2+Math.sqrt(n.count)});
-    const tx=(227+x)/2,ty=(245+y)/2;
-    mark(chart,'rect',{x:tx-23,y:ty-12,width:46,height:23,rx:8,fill:'#fafbf7'});
-    label(chart,tx,ty+5,n.count+' 家',14,color);
-    const g=mark(chart,'g',{class:'peer',role:'button',tabindex:0,'aria-label':records.get(n.id).name});
-    mark(g,'circle',{cx:x,cy:y,r:41,fill:active?'#d9e8db':'#edf1e9',stroke:color,'stroke-width':2});
-    label(g,x,y+6,n.count,21,color);
-    label(g,x,y+65,records.get(n.id).name,17,'#24433c');
-    g.onclick=()=>draw(i);
-    g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();draw(i);}};
-  });
-  mark(chart,'circle',{cx:227,cy:245,r:66,fill:'#214c46'});
-  label(chart,227,250,p.name,Math.min(22,110/p.name.length),'#fff');
-  const peer=peers[selected];
-  const heading=document.createElement('h2');
-  heading.textContent=peer?p.name+' × '+records.get(peer.id).name:p.name;panel.append(heading);
-  const summary=document.createElement('p');summary.textContent=peer?'共享供应商 · '+peer.count+' 家':'数据库中暂无共享供应商关系。';panel.append(summary);
-  for(const firm of peer?.firms||[]){const item=document.createElement('span');item.className='tag';item.textContent=firm;panel.append(item);}
+function draw(peerId){
+  const ids=[...new Set([...processOrder,...records.keys()])].filter(id=>records.has(id));
+  const selected=records.get(get('process').value);
+  const ordered=[...selected.neighbors].sort((a,b)=>b.count-a.count||a.id.localeCompare(b.id));
+  const other=peerId||ordered[0]?.id||ids.find(id=>id!==selected.id);
+  const largest=Math.max(1,...ids.flatMap(id=>records.get(id).neighbors.map(n=>n.count)));
+  const scale=count=>count?Math.max(1,Math.ceil(5*Math.sqrt(count/largest))):0;
+  const key=get('scale-key');key.replaceChildren();key.append('0 ');
+  for(const c of palette)item(key,'i','').style.background=c;key.append(' '+largest+' 家');
+  const chart=get('chart');chart.replaceChildren();
+  const head=chart.createTHead().insertRow();item(head,'th','工序');
+  for(const id of ids){const th=item(head,'th','');th.scope='col';if(id===other)th.className='is-col';item(th,'span',records.get(id).name);}
+  const body=chart.createTBody();
+  for(const rowId of ids){
+    const row=records.get(rowId),tr=body.insertRow();if(rowId===selected.id)tr.className='is-row';
+    const title=item(tr,'th',row.name);title.scope='row';
+    for(const colId of ids){
+      const td=tr.insertCell();
+      if(colId===rowId){td.textContent='·';td.className='diagonal';continue;}
+      const col=records.get(colId),count=row.neighbors.find(n=>n.id===colId)?.count||0;
+      const btn=item(td,'button',count||'–'),shade=scale(count);
+      btn.style.background=palette[shade];btn.style.color=shade>=4?'#fff':'#234d3e';
+      btn.setAttribute('aria-label',row.name+'与'+col.name+'，'+count+' 家共同供应商');
+      btn.setAttribute('aria-pressed',String(rowId===selected.id&&colId===other));
+      btn.dataset.row=rowId;btn.dataset.col=colId;
+      btn.onclick=()=>{get('process').value=rowId;draw(colId);chart.querySelector('button[aria-pressed=true]')?.focus({preventScroll:true});};
+    }
+  }
+  const panel=get('panel');panel.replaceChildren();
+  const pair=ordered.find(n=>n.id===other);
+  item(panel,'h2',selected.name+(other?' × '+records.get(other).name:''));
+  const total=item(panel,'div',String(pair?.count||0));total.className='pair-count';item(total,'small','家共同供应商');
+  const list=item(panel,'ul','');list.className='firm-links';
+  for(const firm of pair?.firms||[]){
+    const link=item(item(list,'li',''),'a',firm),params=new URLSearchParams({company:firm,processes:[selected.id,other].join(',')});
+    link.href=(location.protocol==='file:'?'查询图-本地打开.html':'index.html')+'?'+params;
+  }
+  if(!pair)item(list,'li','快照中没有记录到这两道工序的共同供应商。');
+  const rank=item(panel,'div','');rank.className='overlap-rank';item(rank,'h3',selected.name+' · 重叠最多的工序');
+  for(const n of ordered.slice(0,5)){
+    const btn=item(rank,'button','');btn.setAttribute('aria-pressed',String(n.id===other));item(btn,'span',records.get(n.id).name);item(btn,'b',n.count+' 家');btn.onclick=()=>draw(n.id);
+  }
 }
 async function refresh(file) {
   if(!file)return;
@@ -88,7 +102,7 @@ get('process').onchange=()=>draw();
 get('refresh').onclick=()=>get('credentials').click();
 get('credentials').onchange=e=>refresh(e.target.files[0]);
 get('statement').textContent=query;
-fetch('aura-snapshot.json').then(r=>{if(!r.ok)throw Error();return r.json();}).then(s=>{
+(get('bundled-rows')?Promise.resolve(JSON.parse(get('bundled-rows').textContent)):fetch('aura-snapshot.json').then(r=>{if(!r.ok)throw Error();return r.json();})).then(s=>{
   if(live)return;applyRows(s.rows);
   get('status').textContent='公开查询快照 · '+new Date(s.queried_at).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'});
 }).catch(()=>{if(!live)get('status').textContent='公开快照读取失败，可从 Aura 实时查询。';});
