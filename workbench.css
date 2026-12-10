@@ -41,3 +41,24 @@ header h1{letter-spacing:.025em;font-family:"Songti SC","Noto Serif CJK SC",SimS
 .rail:has(.stage-nav) .stage-index,.exit-mode .rail:has(.stage-nav) #inspector{display:none}
 .stage-nav button:hover strong,.compare-link:hover{color:#153a2c}.plot .stage-title{color:#214b3c;background:#f5f7ef;border:0;border-bottom:2px solid #84a390;border-radius:0;padding:1px 4px;font-size:16px;font-weight:800}.plot .cluster-title{border:0;border-radius:0;background:#f6f8f0df;box-shadow:none;padding:1px 4px;color:#315548}
 #summary details{margin:12px 0}.pair-routes{border-left:2px solid #83a991;padding-left:10px}
+.branch-toolbar,.tier-pager{display:flex;align-items:center;gap:8px}
+.branch-toolbar{padding:7px 14px 5px;background:#f7f9f3;color:#395a4a;min-height:32px}
+.branch-toolbar strong,.branch-toolbar button{font-size:12px}
+.branch-toolbar button{padding:3px 9px}.branch-toolbar button[aria-pressed=true]{color:white;background:#285748;border-color:#285748}
+.tier-pager{margin-left:auto}.tier-pager small{white-space:nowrap;font-variant-numeric:tabular-nums}
+.tier-caption{position:absolute;display:grid;justify-items:center;gap:2px;transform:translateX(-50%);padding:2px 7px 3px;border:1px solid transparent;border-radius:5px;background:#f7f9f3f5;color:#214535;width:max-content;max-width:176px;text-align:center;line-height:1.17}
+.tier-caption strong{font-size:14px;font-weight:650;line-height:1.24;overflow-wrap:anywhere}
+.tier-caption small{font-size:11px;color:#53675a;font-variant-numeric:tabular-nums}
+button.tier-caption{pointer-events:auto}button.tier-caption:hover,button.tier-caption:focus-visible{border-color:#acc5b4;background:#f0f5ed}
+.tier-caption.tier-root strong{font:700 21px/1.25 "Songti SC",SimSun,serif;color:#193e31}
+.tier-caption.tier-side{transform:translateY(-50%);justify-items:start;text-align:left;max-width:129px}
+@media(max-width:690px){
+ .workspace:has(#detail[data-selected]) .plot.tier-map,.network #panes.split .plot.tier-map{height:clamp(480px,61dvh,550px)}
+ .workspace:has(.tier-map) .rail:has(#detail[data-selected]) #inspector{position:static;max-height:none;box-shadow:none;border:0}
+ .workspace:has(.tier-map) .rail:has(#detail[data-selected]){padding-bottom:0}
+ .tier-caption strong{font-size:13px}.branch-toolbar{flex-wrap:wrap}
+}
+@media(min-width:601px) and (max-width:1050px){
+ .network #panes.split:has(.tier-map){grid-template-columns:minmax(0,1fr)}
+ .network #panes.split .tier-map{min-height:500px}.network #panes.split:has(.tier-map) #comparison{border-left:0;border-top:1px solid var(--line)}
+}

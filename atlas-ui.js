@@ -3,7 +3,7 @@ const previousViews=[];
 function clearViewHistory(){previousViews.length=0;el('back-view').disabled=true;}
 function rememberView(next){
  if(!next)return;
- if(focus?.id&&next.id===focus.id&&next.side===focus.side&&next.kind===focus.kind&&!!next.isolated===!!focus.isolated)return;
+ if(focus?.id&&next.id===focus.id&&next.side===focus.side&&next.kind===focus.kind&&!!next.isolated===!!focus.isolated&&next.group===focus.group&&next.page===focus.page&&!!next.full===!!focus.full)return;
  const camera=new Map([...panes].map(([id,p])=>[id,{zoom:p.graph.getScale(),...p.graph.getPan()}]));
  const detail=el('detail');
  previousViews.push({focus,camera,content:[...detail.childNodes],selected:detail.hasAttribute('data-selected'),scroll:el('inspector').parentElement.scrollTop});

@@ -218,7 +218,10 @@ el('credentials').onchange=async e=>{
 el('source').textContent='公开全图快照 · '+new Date(seed.timestamp).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'});
 wireCommands();prepare(seed.nodes,seed.edges);
 const entry=new URLSearchParams(location.search),companyName=entry.get('company');
-if(companyName){
+const branchId=entry.get('branch');
+if(branchId&&byId.has(branchId)){
+ selectNode(branchId,'base',true);
+}else if(companyName){
  const company=model.nodes.find(n=>n.kind==='Company'&&n.name===companyName);
  if(company){
    selectNode(company.id,'base',true);
