@@ -86,6 +86,8 @@ async function runQuery(event){
  }catch(err){if(rev!==queryRevision)return;choose(null);const d=el('detail');d.dataset.selected='true';d.replaceChildren();text(d,'h2','查询提示');text(d,'p',err.message);action(d,'返回全图',()=>clearFocus());}
 }
 function wireCommands(){
+ setOrbit(orbitEnabled);el('orbit').onclick=()=>setOrbit(!orbitEnabled);
+ reduceMotion.addEventListener('change',e=>setOrbit(!e.matches));
  el('query').onsubmit=runQuery;el('overview').onclick=()=>clearFocus();
  el('examples').onclick=()=>panelToggle('examples','query-examples',el('query-examples').hidden);
  const ex=el('query-examples');text(ex,'small','只读 Cypher · 单节点或单跳 · 默认最多 500 条');

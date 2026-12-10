@@ -12,6 +12,27 @@ const pathTypes=new Set(['IS_TYPE_OF','USED_IN','IN_STAGE']);
 const relationVerb={SUPPLIES:'供应',IS_TYPE_OF:'归类于',USED_IN:'投入',IN_STAGE:'属于阶段',NEXT_PROCESS:'后续工序',SHARES_SUPPLIERS:'共享供应商',CANDIDATE_INPUT:'候选投入'};
 let focus=null,spring=null,coordinateVersion=0,clusterInfo=new Map();
 let branchLayout=null;
+let orbitEnabled=!reduceMotion.matches,orbitLast=0,orbitHoldUntil=0;
+function setOrbit(enabled){
+ orbitEnabled=enabled;orbitLast=0;
+ const button=el('orbit');button.setAttribute('aria-pressed',String(enabled));
+ button.textContent=enabled?'暂停旋转':'开启旋转';
+}
+function orbitFrame(now){
+ if(!orbitEnabled||focus||active||spring||document.hidden||now<orbitHoldUntil){orbitLast=0;return;}
+ if(!orbitLast){orbitLast=now;return;}
+ if(now-orbitLast<50)return;
+ const dt=Math.min(100,now-orbitLast)/1000;orbitLast=now;
+ const updates=[];
+ for(const group of clusterInfo.values()){
+   const angle=group.speed*dt,cos=Math.cos(angle),sin=Math.sin(angle);
+   for(const id of group.members){
+     const q=coords.get(id),dx=(q.x-group.point.x)/1.14,dy=q.y-group.point.y;
+     updates.push({id,x:group.point.x+1.14*(dx*cos-dy*sin),y:group.point.y+dx*sin+dy*cos});
+   }
+ }
+ writePositions(updates);
+}
 function restoreLayout(){
  if(!branchLayout)return;
  cancelAnimationFrame(branchLayout.frame);writePositions([...branchLayout.original].map(([id,q])=>({id,...q})));branchLayout=null;
@@ -138,7 +159,8 @@ function clusterLayout(groups){
  clusterInfo=new Map();for(const [key,point] of Object.entries(anchors)){
    const members=groups.get(key)||[];
    const radius=Math.max(65,43+Math.sqrt(members.length)*22);
-   clusterInfo.set(key,{point:{x:point[0],y:point[1]},rx:radius*1.16,ry:radius});
+   const speed=(clusterInfo.size%2?-1:1)*(.105+.012*(clusterInfo.size%3));
+   clusterInfo.set(key,{point:{x:point[0],y:point[1]},rx:radius*1.16,ry:radius,members:members.map(n=>n.id),speed});
  }
 }
 const iconPaths={
@@ -211,6 +233,7 @@ function labelLayer(id,p){
    marks.sort((a,b)=>(a.priority??-1)-(b.priority??-1));
  }
  function draw(){
+   if(id==='base')orbitFrame(performance.now());
    const z=p.graph.getScale()/devicePixelRatio,pan=p.graph.getPan(),w=host.clientWidth,h=host.clientHeight;
    const key=[z,pan.x,pan.y,w,h,coordinateVersion].join('/');
    if(previous!==key){
@@ -231,6 +254,7 @@ function labelLayer(id,p){
    p.frame=requestAnimationFrame(draw);
  }
  host.onpointermove=evt=>{
+   orbitHoldUntil=performance.now()+1200;
    cancelAnimationFrame(pointerFrame);pointerFrame=requestAnimationFrame(()=>{
      if(evt.buttons||!p.graph){tip.hidden=true;return;}
      const hits=p.graph.getHits(evt,['node','relationship']).nvlTargets;
@@ -240,7 +264,10 @@ function labelLayer(id,p){
      tip.hidden=false;tip.style.left=Math.max(2,Math.min(evt.clientX-b.left+12,b.width-tip.offsetWidth-4))+'px';tip.style.top=Math.max(0,Math.min(evt.clientY-b.top+14,b.height-tip.offsetHeight))+'px';
    });
  };
- host.onpointerleave=()=>{cancelAnimationFrame(pointerFrame);tip.hidden=true;};p.stopLabels=()=>{cancelAnimationFrame(pointerFrame);host.onpointermove=null;host.onpointerleave=null;};p.refreshLabels=refresh;refresh();draw();
+ host.onpointerdown=()=>{orbitHoldUntil=Infinity;};
+ const release=()=>{if(orbitHoldUntil===Infinity)orbitHoldUntil=performance.now()+1000;};
+ window.addEventListener('pointerup',release);window.addEventListener('pointercancel',release);window.addEventListener('blur',release);
+ host.onpointerleave=()=>{cancelAnimationFrame(pointerFrame);tip.hidden=true;};p.stopLabels=()=>{cancelAnimationFrame(pointerFrame);host.onpointermove=null;host.onpointerleave=null;host.onpointerdown=null;window.removeEventListener('pointerup',release);window.removeEventListener('pointercancel',release);window.removeEventListener('blur',release);release();};p.refreshLabels=refresh;refresh();draw();
 }
 function writePositions(list,skip){
  if(!list.length)return;for(const v of list)coords.set(v.id,{x:v.x,y:v.y});
@@ -299,6 +326,39 @@ function chainPaths(id,p){
  if(kind==='Company'){for(const product of new Set((p.out.get(id)||[]).filter(e=>e.t==='SUPPLIES').map(e=>e.b)))visit([id,product]);}
  else if(kind==='Product'||kind==='Process')visit([id]);return paths;
 }
+function stageEvidence(id,p,detail){
+ const isStage=byId.get(id).kind==='Stage';
+ const processEdges=isStage?(p.into.get(id)||[]).filter(e=>e.t==='IN_STAGE'):[];
+ const processes=isStage?processEdges.map(e=>e.a):[id];
+ const scope=p.scope,companies=[...scope.ids].filter(v=>byId.get(v)?.kind==='Company').length;
+ text(detail,'p',(isStage?'阶段覆盖图 · '+processes.length+' 道工序':'工序投入图')+' · '+companies+' 家已列名供应企业');
+ text(detail,'p','圆簇按工序组织，位置接近只反映排版。供应同类产品的企业是否能互相替代，还需规格、客户认证和产能资料。').className='muted';
+ // Prefer the documented EUV example when present, then choose a path from surviving edges.
+ const ordered=[...processes].sort((a,b)=>Number(b==='N25')-Number(a==='N25')||a.localeCompare(b));
+ for(const process of ordered){
+   const queue=[process],toward=new Map([[process,null]]),supply=[];
+   for(let i=0;i<queue.length;i++){
+     const child=queue[i];for(const e of p.into.get(child)||[]){
+       if(e.t==='SUPPLIES')supply.push(e);
+       if(!['USED_IN','IS_TYPE_OF'].includes(e.t)||byId.get(e.a)?.kind!=='Product'||toward.has(e.a))continue;
+       toward.set(e.a,e);queue.push(e.a);
+     }
+   }
+   const rank=e=>Number(e.b==='N20')*4+Number(e.pct!=null)*2+Number(e.year==='2025');
+   supply.sort((a,b)=>rank(b)-rank(a)||a.b.localeCompare(b.b)||a.a.localeCompare(b.a));
+   if(!supply.length)continue;
+   const path=[supply[0]];for(let e=toward.get(path[0].b);e;e=toward.get(e.b))path.push(e);
+   if(isStage)path.push(processEdges.find(e=>e.a===process));
+   text(detail,'h3','供给到工序 · 路径示例');const box=text(detail,'div','');box.className='chain';
+   text(box,'strong',nameOf(path[0].a));
+   for(const e of path){box.append(' → ');action(box,relationVerb[e.t]+' · '+nameOf(e.b),()=>selectEdge(e,p.id));}
+   const record=path[0],year=record.year||'年份未列';
+   text(detail,'p',year+' · '+(record.pct==null?'销售份额未列':'基准销售份额 '+record.pct+'%')+' · 点击关系查看原表').className='muted';
+   action(detail,'只看这条路径',()=>{choose({kind:'rows',ids:new Set([path[0].a,...path.map(e=>e.b)]),edges:new Set(path.map(e=>e.id)),isolated:true});});
+   return;
+ }
+ text(detail,'p','当前情景中没有可连接到该处的已列名供给路径。');
+}
 function selectNode(id,side='base',isolated=Boolean(focus?.isolated)){
  const p=panes.get(side);if(!p?.ids.has(id))return;
  selection=id;choose({kind:'node',id,isolated});const n=byId.get(id),d=el('detail');d.dataset.selected='true';d.replaceChildren();
@@ -306,6 +366,7 @@ function selectNode(id,side='base',isolated=Boolean(focus?.isolated)){
  if(n.hq)text(d,'p','总部地域 · '+(geography[n.hq]?.[0]||n.hq));const toolsBox=text(d,'div','');toolsBox.className='tools';
  action(toolsBox,isolated?'还原周边':'仅看此分支',()=>{selectNode(id,side,!isolated);if(isolated)fitBranch();});action(toolsBox,'返回全图',()=>clearFocus());
  if(n.kind==='Company')action(toolsBox,'模拟企业退出',()=>{configurePolicy('exit',id);el('policy').requestSubmit();});
+ if(n.kind==='Stage'||n.kind==='Process')stageEvidence(id,p,d);
  const paths=chainPaths(id,p);
  if(paths.length){text(d,'h3','供应链路径 · '+paths.length);
    const appendPath=(parent,path)=>{const box=text(parent,'div','');box.className='chain';for(const [i,k] of path.entries()){

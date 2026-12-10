@@ -73,9 +73,14 @@ function targets(rule){
  const hits=supplies.filter(e=>firms.has(e.a)&&(!rule.year||String(e.year)===rule.year)&&(!rule.product||e.b===rule.product)&&(!rule.process||area(e.b).some(p=>p.group===rule.process)));
  return {firms,hits};
 }
-function preview(){
- const r=readRule();for(const id of ['process','product','year','rate'])el(id).disabled=r.exit;
- drawChips();el('strength').value=r.rate+'%';const {firms,hits}=targets(r);
+function preview(event){
+ const numeric=el('rate-number'),slider=el('rate');
+ if(event?.target===numeric){
+   if(numeric.validity.valid)slider.value=numeric.value;
+ }else if(!event||event.target===slider)numeric.value=slider.value;
+ const r=readRule();for(const id of ['process','product','year','rate','rate-number'])el(id).disabled=r.exit;
+ el('rate-controls').hidden=r.exit;el('exit-note').hidden=!r.exit;
+ drawChips();const {firms,hits}=targets(r);
  el('preview').textContent=(r.exit?'将移出 '+firms.size+' 家企业，涉及 ':'命中 ')+hits.length+' 条供给记录。';
 }
 function countOrigins(records,markets){
