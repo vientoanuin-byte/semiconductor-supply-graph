@@ -462,7 +462,11 @@ function labelLayer(id,p){
        tag.className='tier-caption'+(root?' tier-root':'');tag.dataset.node=node;
        tag.title=nameOf(node)+' · '+caption;
        text(tag,'strong',nameOf(node));text(tag,'small',caption);
-       if(!root){tag.onpointerdown=tag.onmousedown=e=>e.stopPropagation();}
+       if(!root){
+         const capture=e=>{e.stopPropagation();p.ignoreClickUntil=performance.now()+450;};
+         for(const type of ['pointerdown','mousedown','pointerup','mouseup','dblclick'])tag.addEventListener(type,capture);
+         tag.onclick=e=>{capture(e);selectNode(node,id,true);};
+       }
        marks.push({id:node,tag,tier:true,root});
      }
    }
@@ -583,6 +587,7 @@ function renderPane(id,ns,es,changed=new Set()){
    if(spring){const q=coords.get(spring.id);spring.dx=Math.max(-60,Math.min(60,(q.x-spring.start.x)*.27));spring.dy=Math.max(-60,Math.min(60,(q.y-spring.start.y)*.27));}};
  drag.updateCallback('onDrag',sync);drag.updateCallback('onDragEnd',nodes=>{sync(nodes);if(spring){spring.dx=0;spring.dy=0;spring.release=true;if(!spring.frame)stopSpring();}});
  function pick(evt){
+   if(evt.target?.closest?.('.tier-caption'))return;
    if(performance.now()<=p.ignoreClickUntil)return;
    const hit=pickInk(p,evt);
    if(hit?.edge)selectEdge(hit.edge,id);else if(hit?.node)selectNode(hit.node,id);else if(focus)backView();
