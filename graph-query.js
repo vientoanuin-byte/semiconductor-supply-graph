@@ -75,8 +75,8 @@ function queryResults(rows,origin){
  items.slice(0,30).forEach(i=>append(d,i));
  if(items.length>30){const more=text(d,'details','');text(more,'summary','其余 '+(items.length-30)+' 条');items.slice(30).forEach(i=>append(more,i));}
 }
-async function runQuery(event){
- event?.preventDefault();const v=el('search').value.trim();if(!v)return;
+async function runQuery(event,raw){
+ event?.preventDefault();const v=(raw??el('search').value).trim();if(!v)return;
  const rev=++queryRevision;panelToggle('examples','query-examples',false);
  try{
    if(/^MATCH\b/i.test(v)){const q=parseMatch(v),live=readAura,rows=live?await matchAura(q):matchLocal(q);if(rev===queryRevision)queryResults(rows,live?'Aura Cypher':'快照查询');}
@@ -86,17 +86,17 @@ async function runQuery(event){
  }catch(err){if(rev!==queryRevision)return;choose(null);const d=el('detail');d.dataset.selected='true';d.replaceChildren();text(d,'h2','查询提示');text(d,'p',err.message);action(d,'返回全图',()=>clearFocus());}
 }
 function wireCommands(){
- setOrbit(orbitEnabled);el('orbit').onclick=()=>setOrbit(!orbitEnabled);
- reduceMotion.addEventListener('change',e=>setOrbit(!e.matches));
+ wireAtlasUI();
  el('query').onsubmit=runQuery;el('overview').onclick=()=>clearFocus();
  el('examples').onclick=()=>panelToggle('examples','query-examples',el('query-examples').hidden);
- const ex=el('query-examples');text(ex,'small','只读 Cypher · 单节点或单跳 · 默认最多 500 条');
- examples.forEach(([title,q])=>action(ex,title,()=>{el('search').value=q;el('search').focus();}));
+ el('cypher-form').onsubmit=e=>runQuery(e,el('cypher-text').value);
+ const ex=el('cypher-samples');text(ex,'small','只读 Cypher · 单节点或单跳 · 默认最多 500 条');
+ examples.forEach(([title,q])=>action(ex,title,()=>{el('cypher-text').value=q;el('cypher-text').focus();}));
  el('filters').onclick=()=>panelToggle('filters','filter-panel',el('filter-panel').hidden);
  el('facet-input').oninput=facetChoices;el('facet-input').onfocus=facetChoices;
  el('facet-input').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el('facet-list').querySelector('button')?.click();}if(e.key==='ArrowDown'){e.preventDefault();el('facet-list').querySelector('button')?.focus();}};
  document.addEventListener('click',e=>{if(!e.target.closest('.facets'))el('facet-list').hidden=true;});
- document.addEventListener('keydown',e=>{if(e.key==='Escape'){el('facet-list').hidden=true;panelToggle('examples','query-examples',false);if(focus)clearFocus();else panelToggle('filters','filter-panel',false);}});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!el('help').open&&!e.defaultPrevented){el('facet-list').hidden=true;panelToggle('examples','query-examples',false);if(focus)backView();else panelToggle('filters','filter-panel',false);}});
  document.querySelectorAll('[data-demo]').forEach(b=>b.onclick=()=>configurePolicy(b.dataset.demo));
 }
 

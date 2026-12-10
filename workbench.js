@@ -120,18 +120,21 @@ function fitComparison(ids){
  if(!points.length)return;
  const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
  const x1=Math.min(...xs),x2=Math.max(...xs),y1=Math.min(...ys),y2=Math.max(...ys);
- const width=Math.min(el('base').clientWidth,el('sim').clientWidth),height=Math.min(el('base').clientHeight,el('sim').clientHeight);
- const zoom=Math.min(1.65,width/(x2-x1+155),height/(y2-y1+155))*window.devicePixelRatio;
+ const hosts=[...panes.keys()].map(el);
+ const width=Math.min(...hosts.map(h=>h.clientWidth)),height=Math.min(...hosts.map(h=>h.clientHeight));
+ const zoom=Math.max(.02,Math.min(1.65,Math.max(45,width-112)/(x2-x1+100),Math.max(45,height-84)/(y2-y1+100)))*window.devicePixelRatio;
  panes.forEach(p=>p.graph.setZoomAndPan(zoom,(x1+x2)/2,(y1+y2)/2));
 }
 function apply(){
  preview();
- stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=false;panelToggle('filters','filter-panel',false);
+ clearViewHistory();stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=false;panelToggle('filters','filter-panel',false);
  active=simulate(readRule());el('comparison').hidden=false;el('panes').classList.add('split');el('result').hidden=false;
  renderPane('base',model.nodes,model.edges,active.changed);
  renderPane('sim',active.nodes,active.edges,active.changed);el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
- const focusIds=active.hits.length>0&&active.hits.length<=8?[...new Set(active.hits.flatMap(e=>[e.a,e.b]))]:model.nodes.map(n=>n.id);
- requestAnimationFrame(()=>{if(active)fitComparison(focusIds);});
+ const affected=new Set(active.hits.flatMap(e=>[e.a,e.b]));
+ if(active.rule.exit)targets(active.rule).firms.forEach(id=>affected.add(id));
+ const focusIds=affected.size?[...affected]:model.nodes.map(n=>n.id);
+ fitComparison(focusIds);
  const box=el('summary');box.replaceChildren();const {markets,rule}=active;
  text(box,'p',[rule.exit?'节点退出':'供给收缩 '+rule.rate+'%',rule.region,rule.firm&&nameOf(rule.firm),rule.product&&nameOf(rule.product),rule.process&&nameOf(rule.process),rule.year].filter(Boolean).join(' · '));
  text(box,'p',active.hits.length+' 条供给记录命中，'+markets.filter(m=>m.loss>30+1e-8).length+' 个产品－年份的已知暴露超过 30%。');
@@ -142,7 +145,7 @@ function apply(){
  text(box,'p','暴露按原全球销售份额计。'+(markets.some(m=>m.unknown)?'部分份额缺失，已知暴露为下界。':''));
 }
 function reset(){
- stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=true;
+ clearViewHistory();stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=true;
  active=null;el('comparison').hidden=true;el('panes').classList.remove('split');el('result').hidden=true;destroyPane('sim');
  renderPane('base',model.nodes,model.edges);el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
 }
