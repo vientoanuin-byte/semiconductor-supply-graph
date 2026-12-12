@@ -108,13 +108,13 @@ function countOrigins(records,markets){
 }
 function simulate(r){
  const {firms,hits}=targets(r),changed=new Set(hits.map(e=>e.id)),cut=new Set(),markets=new Map(),survivingGroups=new Map();
- const removed=r.exit?firms:new Set();
+ const removed=r.exit?firms:new Set(),retained=(100-r.rate)/100;
  const remaining=supplies.flatMap(e=>{
    const match=changed.has(e.id),active=!(match&&r.rate===100);
    if(active){for(const p of area(e.b)){if(!survivingGroups.has(p.group))survivingGroups.set(p.group,new Set());survivingGroups.get(p.group).add(e.a);}}
    if(!active)cut.add(e.a+'|'+e.b);
    if(match){const key=e.b+'|'+e.year,m=markets.get(key)||{id:e.b,year:e.year||'',loss:0,unknown:0,edges:0};m.edges++;if(e.pct==null)m.unknown++;else m.loss+=Number(e.pct)*r.rate/100;markets.set(key,m);}
-   return active?[match?{...e,available:e.pct==null?null:Number(e.pct)*(1-r.rate/100)}:e]:[];
+   return active?[match&&r.rate>0?{...e,retained,available:e.pct==null?null:Number(e.pct)*retained}:e]:[];
  });
  for(const e of remaining)cut.delete(e.a+'|'+e.b);
  const other=model.edges.filter(e=>e.t!=='SUPPLIES'&&!removed.has(e.a)&&!removed.has(e.b)).flatMap(e=>{
@@ -143,7 +143,10 @@ function simulate(r){
  const isolated=[...markets.values()].filter(m=>!m.afterFirms).length;
  const before=countOrigins(supplies,markets),after=countOrigins(remaining,markets);
  for(const [key,m] of markets){m.originsBefore=before.get(key)?.size||0;m.originsAfter=after.get(key)?.size||0;}
- return {rule:r,hits,changed,removed,lostProducts,survivingEdges,isolated,nodes:model.nodes.filter(n=>!removed.has(n.id)),edges:[...remaining,...other],markets:[...markets.values()].sort((a,b)=>a.afterFirms-b.afterFirms||b.loss-a.loss)};
+ // Both canvases must composite unchanged lines in the same order.
+ const surviving=new Map([...remaining,...other].map(e=>[e.id,e]));
+ const edges=model.edges.map(e=>surviving.get(e.id)).filter(Boolean);
+ return {rule:r,hits,changed,removed,lostProducts,survivingEdges,isolated,nodes:model.nodes.filter(n=>!removed.has(n.id)),edges,markets:[...markets.values()].sort((a,b)=>a.afterFirms-b.afterFirms||b.loss-a.loss)};
 }
 function fitComparison(ids){
  const points=ids.map(id=>coords.get(id)).filter(Boolean);
@@ -155,9 +158,6 @@ function fitComparison(ids){
  const zoom=Math.max(.02,Math.min(1.65,Math.max(45,width-112)/(x2-x1+100),Math.max(45,height-84)/(y2-y1+100)))*window.devicePixelRatio;
  panes.forEach(p=>p.graph.setZoomAndPan(zoom,(x1+x2)/2,(y1+y2)/2));
 }
-function isShockLayer(p){
- return p.id==='sim'&&!!active&&(active.removed.size>0||active.rule.rate>0&&active.hits.length>0);
-}
 function updateImpactBars(result){
  const {hits,rule,removed}=result,count=hits.length,rate=count?rule.rate:0;
  for(const after of [false,true]){
@@ -167,8 +167,8 @@ function updateImpactBars(result){
     !count?'未命中供给记录':!after?count+' 条目标供给 · 原始强度':rate===100?'切断 '+count+' 条供给':rate===0?'未削减 · 供给不变':count+' 条供给削减 '+rate+'%';
    text(bar,'span',title);
    if(count){text(bar,'strong','保留 '+Number(keep.toFixed(1))+'%');bar.style.setProperty('--keep',keep+'%');}
-   bar.classList.toggle('is-cut',after&&rate>0);bar.classList.toggle('no-hits',!count);
-   bar.title='保留率仅针对本次选中的供给记录，按设置的削减强度计算。';
+   bar.classList.toggle('no-hits',!count);
+   bar.title='绿色为保留的供给，灰色为削减部分。比例仅针对本次选中的供给记录。';
  }
 }
 function apply(){
@@ -178,14 +178,14 @@ function apply(){
 
  renderPane('base',model.nodes,model.edges);
  el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
- renderPane('sim',active.nodes,active.edges,active.rule.rate>0&&active.rule.rate<100?active.changed:new Set());el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
+ renderPane('sim',active.nodes,active.edges);el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
  updateImpactBars(active);
  document.querySelector('.workspace').classList.toggle('exit-mode',active.rule.exit);
  fitComparison(model.nodes.map(n=>n.id));
  scenarioLens.show(panes.get('sim'));
  const box=el('summary');box.replaceChildren();const {markets,rule}=active;
  text(box,'p',[rule.exit?'节点退出':'供给收缩 '+rule.rate+'%',rule.region,rule.firm&&nameOf(rule.firm),rule.product&&nameOf(rule.product),rule.process&&nameOf(rule.process),rule.year].filter(Boolean).join(' · '));
- if(!rule.exit&&active.hits.length)text(box,'p',rule.rate===100?'断供记录从右图移除。':rule.rate>0?'右图橙色虚线表示限供，保留供给关系，节点数和关系数不变。':'本次强度为零，两侧网络一致。');
+ if(!rule.exit&&active.hits.length)text(box,'p',rule.rate===100?'断供记录从右图移除。':rule.rate>0?'供给关系仍在。与左图相比，削减越多，对应的绿色连线越细、越淡。':'本次强度为零，两侧网络一致。');
  text(box,'p',active.hits.length+' 条供给记录命中，'+markets.filter(m=>m.loss>30+1e-8).length+' 个产品－年份的已知暴露超过 30%。');
  text(box,'p',active.isolated+' 个产品－年份失去全部已列名供给关系。');
  const multiBefore=markets.filter(m=>m.originsBefore>=2).length,multiAfter=markets.filter(m=>m.originsAfter>=2).length;

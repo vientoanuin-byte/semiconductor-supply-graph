@@ -399,7 +399,7 @@ function createScenarioLens(){
    show(p){
      const targets=new Set(active.hits.flatMap(e=>[e.a,e.b]).filter(id=>p.ids.has(id)));
      data={id:'sim',independent:true,positions:new Map([...coords].map(([k,v])=>[k,{...v}])),
-       ns:p.ns,es:p.es,shown:p.ids,shownEdges:new Set(p.edgeMap.keys()),changed:p.changed,lanes:p.lanes,targets,waterTime:null};
+       ns:p.ns,es:p.es,shown:p.ids,shownEdges:new Set(p.edgeMap.keys()),lanes:p.lanes,targets,waterTime:null};
      el('lens-target').disabled=!targets.size;
      fit('all');
    }

@@ -329,12 +329,20 @@ function buildStrokes(p,at,z){
      const last=points.findLastIndex(q=>Math.hypot(q.x-b.x,q.y-b.y)>rb);
      if(first>=0&&last>=first)points=[boundary(a,points[first],ra),...points.slice(first,last+1),boundary(b,points[last],rb)];
    }
-   const lit=p.scope?p.scope.edges.has(e.id):p.changed.has(e.id);
+   const lit=!!p.scope?.edges.has(e.id);
    out.push({e,points,lit,primary,mid:pt(.5),len:len*(t1-t0)});
  }
  return out;
 }
-function strokeRelation(ctx,s,style,width,alpha,markerSize){
+function strokeRelation(ctx,s,style,width,alpha,markerSize,inspecting=false){
+ // The same supply record has the same base stroke in both panes. Only
+ // attenuate it for the retained fraction, including records without shares.
+ if(!inspecting&&s.e.retained!=null){
+   const keep=s.e.retained;
+   width*=.55+.45*keep;
+   alpha*=Math.pow(keep,.75);
+   markerSize*=.65+.35*keep;
+ }
  const pts=s.points;ctx.save();ctx.globalAlpha=alpha;ctx.strokeStyle=ctx.fillStyle=style.color;ctx.lineWidth=width;
  ctx.lineJoin='round';ctx.lineCap=style.head==='diamond'?'round':'butt';ctx.setLineDash(style.dash);
  ctx.beginPath();ctx.moveTo(pts[0].x,pts[0].y);for(let i=1;i<pts.length;i++)ctx.lineTo(pts[i].x,pts[i].y);ctx.stroke();
@@ -385,11 +393,9 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
  const emphasis=!!p.scope;
  const preview=!p.independent&&focus?.kind==='node'&&!focus.isolated;
  const retainContext=preview;
- const limited=e=>isShockLayer(p)&&active.changed.has(e.id)&&active.rule.rate<100;
- const reducedStyle={...edgeKeys.SUPPLIES,color:'#b55126',dash:[5,3]};
  const frontNodes=p.scope?.ids||p.shown;
  p.frontNodes=frontNodes;p.strokes=strokes;p.nodeHits=[];
- const width=s=>s.e.t==='SUPPLIES'?.85+(s.e.available??s.e.pct??0)*.019:1.25;
+ const width=s=>s.e.t==='SUPPLIES'?.85+(s.e.pct??0)*.019:1.25;
  // NVL handles the camera and interaction. Keep every visible glyph on one moving layer.
  ctx.fillStyle=emphasis?'#f7f9f3':'#f6f8f2';ctx.fillRect(0,0,w,h);
  if(p.shown.size>0&&p.shown.size<=28){
@@ -402,7 +408,7 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    const overviewAlpha=derived ? .08 : s.len>105 ? .12 : .28;
    strokeRelation(ctx,s,style,emphasis?.7:Math.min(1.25,width(s)),emphasis?.16:zoom>.8?.48:overviewAlpha,emphasis?0:zoom>.65?2:0);
  }
- if(emphasis||foreground.length){
+ if(emphasis){
    ctx.fillStyle='#c0cfc5';
    for(const n of p.ns)if(!retainContext&&p.shown.has(n.id)&&!frontNodes.has(n.id)){
      const {x,y}=at(n.id),r=Math.min(4.5,Math.max(1.4,typeSize[n.kind]*zoom*.40));
@@ -411,11 +417,6 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    const dense=foreground.length>30;
    if(!dense)for(const s of foreground)strokeRelation(ctx,s,{color:'#f9faf5',dash:[]},width(s)+4,1,0);
    for(const s of foreground){
-     if(limited(s.e)){
-       const fraction=1-active.rule.rate/100;
-       strokeRelation(ctx,s,reducedStyle,Math.min(2.5,.95+width(s)*fraction),dense?.48:.92,dense?1.55:2.7);
-       continue;
-     }
      if(branchLayout?.sector){
        const related=p.hovered===s.e.id||p.hovered===s.e.a||p.hovered===s.e.b;
        const alpha=p.hovered ? .10 : s.primary ? .62 : .20;
@@ -428,8 +429,12 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    }
    if(branchLayout?.sector&&p.hovered){
      for(const s of foreground)if(p.hovered===s.e.id||p.hovered===s.e.a||p.hovered===s.e.b)
-       strokeRelation(ctx,s,limited(s.e)?reducedStyle:edgeKeys[s.e.t],2.25,1,3.1);
+       strokeRelation(ctx,s,edgeKeys[s.e.t],2.25,1,3.1,true);
    }
+ }
+ if(!p.independent&&!branchLayout?.sector&&p.hovered){
+   const hovered=strokes.find(s=>s.e.id===p.hovered);
+   if(hovered)strokeRelation(ctx,hovered,edgeKeys[hovered.e.t],1.9,.96,2.7,true);
  }
  const selected=!p.independent&&byId.get(focus?.peek||focus?.id);
  const nodeOrder=selected?[...p.ns.filter(n=>n.id!==selected.id).sort((a,b)=>Number(frontNodes.has(a.id))-Number(frontNodes.has(b.id))),selected]:p.ns;
@@ -479,9 +484,9 @@ function labelLayer(id,p){
        id:n.id,jump:stage&&(!sc||preview)?n.id:null,nodeSize:stage&&(!sc||preview)?-typeSize[n.kind]:typeSize[n.kind],dy:stage&&(!sc||preview)?-8:8,priority:subject?0:stage?1:process?2:sc?4:7,min:denseArea&&!stage&&!process?.85:sc||subject||stage?0:.85});
    }
    const visible=p.es.filter(e=>p.shownEdges.has(e.id)&&(!sc||sc.edges.has(e.id)));
-   relationLegend(legend,new Set(visible.filter(e=>!p.changed.has(e.id)).map(e=>e.t)));
+   relationLegend(legend,new Set(visible.map(e=>e.t)));
    legend.hidden=!visible.length;
-   if(visible.some(e=>p.changed.has(e.id)))text(legend,'span','限供后保留 '+Number((100-active.rule.rate).toFixed(1))+'%').className='cut-key';
+   if(visible.some(e=>e.retained!=null))text(legend,'span','供给越少，线越淡').className='cut-key';
    const inspected=focus?.kind==='edge'?p.edgeMap.get(focus.id):!sc&&active?.hits.length===1?p.edgeMap.get(active.hits[0].id):null;
    if(inspected){
      const value=inspected.available??inspected.pct;
@@ -531,9 +536,10 @@ function labelLayer(id,p){
  host.onpointermove=evt=>{
    cancelAnimationFrame(pointerFrame);pointerFrame=requestAnimationFrame(()=>{
      if(evt.buttons||!p.graph){tip.hidden=true;return;}
-     const hit=pickInk(p,evt);p.hovered=branchLayout?.sector?(hit?.node||hit?.edge?.id):null;
+     const hit=pickInk(p,evt);p.hovered=branchLayout?.sector?(hit?.node||hit?.edge?.id):hit?.edge?.retained!=null?hit.edge.id:null;
      if(!hit){tip.hidden=true;return;}const b=host.getBoundingClientRect(),e=hit.edge;
-     tip.textContent=hit.node?nameOf(hit.node)+' · '+kinds[byId.get(hit.node).kind]:relationLabel(e)+(e.year?' · '+e.year:'')+((e.available??e.pct)!=null?' · '+Number((e.available??e.pct).toFixed(2))+'%':'');
+     const amount=e?.retained!=null?' · 保留 '+Number((100*e.retained).toFixed(1))+'%'+(e.pct==null?'':' · 份额 '+e.pct+'% → '+Number(e.available.toFixed(3))+'%'):e?.pct!=null?' · 份额 '+e.pct+'%':'';
+     tip.textContent=hit.node?nameOf(hit.node)+' · '+kinds[byId.get(hit.node).kind]:relationLabel(e)+(e.year?' · '+e.year:'')+amount;
      tip.hidden=false;tip.style.left=Math.max(2,Math.min(evt.clientX-b.left+12,b.width-tip.offsetWidth-4))+'px';tip.style.top=Math.max(0,Math.min(evt.clientY-b.top+14,b.height-tip.offsetHeight))+'px';
    });
  };
@@ -628,8 +634,8 @@ function releaseDrag(){
  if(!spring)return;spring.released=true;
  if(!spring.frame)stopSpring();
 }
-function renderPane(id,ns,es,changed=new Set()){
- destroyPane(id);const p={id,ns,es,changed,ids:new Set(ns.map(n=>n.id)),edgeMap:new Map(es.map(e=>[e.id,e])),...connectIndex(es)};
+function renderPane(id,ns,es){
+ destroyPane(id);const p={id,ns,es,ids:new Set(ns.map(n=>n.id)),edgeMap:new Map(es.map(e=>[e.id,e])),...connectIndex(es)};
  p.lanes=parallelLanes(es);
  const graph=new NeoGraph.NVL(el(id),ns.map(n=>nodeStyle(n)),es.map(e=>edgeStyle(e,p)),{layout:'free',renderer:'canvas',disableTelemetry:true,disableWebWorkers:true,minZoom:.02,maxZoom:5,initialZoom:.35});
  p.graph=graph;p.shown=new Set(p.ids);p.shownEdges=new Set(p.edgeMap.keys());panes.set(id,p);
