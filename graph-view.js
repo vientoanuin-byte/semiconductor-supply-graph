@@ -19,7 +19,7 @@ const edgeKeys={
  CANDIDATE_INPUT:{label:'候选投入',color:'#946857',dash:[6,3,1,3],head:'chevron'},
  SHARES_SUPPLIERS:{label:'共享供应商',color:'#68756c',dash:[2,4],head:'pair'}
 };
-let focus=null,spring=null,coordinateVersion=0,clusterInfo=new Map();
+let focus=null,spring=null,coordinateVersion=0,clusterInfo=new Map(),layoutGroup=new Map(),processStage=new Map();
 let branchLayout=null;
 // Use a spanning tree only to assign positions. Every edge of the union is
 // rendered separately, including supplies to products in another sector.
@@ -266,6 +266,7 @@ function paintFocus(p){
  if(p.tier)count.textContent='分支共 '+scope.ids.size+' 个节点 · '+scope.edges.size+' 条关系　/　本层 '+next.size+' 个节点 · '+edgeIds.size+' 条关系';
 }
 function choose(selector,remember=true){
+ stopSpring();
  if(remember)rememberView(selector);
  restoreLayout();focus=selector;prepareTiers();panes.forEach(paintFocus);el('overview').disabled=!focus;
  if(focus?.isolated){if([...panes.values()][0]?.tier)tierLayout();else layOutBranch();}
@@ -304,7 +305,11 @@ function showOverview(){
  if(entries.length>4)key.append(more);
 }
 function clusterLayout(groups){
+ layoutGroup=new Map();processStage=new Map();
+ for(const [key,members] of groups)for(const n of members)layoutGroup.set(n.id,key||'unplaced');
+ for(const e of model.edges)if(e.t==='IN_STAGE')processStage.set(e.a,e.b);
  clusterInfo=new Map();for(const [key,point] of Object.entries(anchors)){
+   layoutGroup.set(key,key);
    const members=groups.get(key)||[];
    const radius=Math.max(65,43+Math.sqrt(members.length)*22);
    clusterInfo.set(key,{point:{x:point[0],y:point[1]},rx:radius*1.16,ry:radius});
@@ -435,17 +440,34 @@ function pickInk(p,evt){
  }
  return closest?{edge:closest}:glyph?{node:glyph.id}:null;
 }
+function waterPoint(q,time,zoom){
+ if(time===null)return q;
+ const strength=Math.min(1,0.65/zoom);
+ return {x:q.x+strength*(12*Math.sin(time*.49+q.y*.0025)+4*Math.sin(time*.26+q.x*.0017+q.y*.002)),
+   y:q.y+strength*(9*Math.sin(time*.41+q.x*.0022)+4*Math.cos(time*.31-q.y*.0017))};
+}
 function drawEmblems(ctx,p,zoom,pan,w,h){
  const scale=devicePixelRatio;
  if(ctx.canvas.width!==Math.round(w*scale)||ctx.canvas.height!==Math.round(h*scale)){ctx.canvas.width=Math.round(w*scale);ctx.canvas.height=Math.round(h*scale);}
  ctx.setTransform(scale,0,0,scale,0,0);ctx.clearRect(0,0,w,h);
- const at=id=>{const q=coords.get(id);return {x:(q.x-pan.x)*zoom+w/2,y:(q.y-pan.y)*zoom+h/2};};
+ const projected=new Map();
+ const at=id=>{
+   if(!projected.has(id)){
+     const q=waterPoint(coords.get(id),p.waterTime,zoom);
+     projected.set(id,{x:(q.x-pan.x)*zoom+w/2,y:(q.y-pan.y)*zoom+h/2});
+   }
+   return projected.get(id);
+ };
  const strokes=buildStrokes(p,at,zoom),foreground=strokes.filter(s=>s.lit);
  const emphasis=!!p.scope||!!active?.hits.length||!!active?.removed.size;
  const frontNodes=p.scope?.ids||new Set([...(active?.hits||[]).flatMap(e=>[e.a,e.b]),...foreground.flatMap(s=>[s.e.a,s.e.b])].filter(id=>p.shown.has(id)));
  p.frontNodes=frontNodes;p.strokes=strokes;p.nodeHits=[];
  const width=s=>s.e.t==='SUPPLIES'?.85+(s.e.available??s.e.pct??0)*.019:1.25;
  if(emphasis){ctx.fillStyle='#f7f9f3';ctx.fillRect(0,0,w,h);}
+ if(p.shown.size>0&&p.shown.size<=28){
+   ctx.fillStyle='#78988932';
+   for(let y=12;y<h;y+=24)for(let x=12;x<w;x+=24)ctx.fillRect(x,y,1.2,1.2);
+ }
  for(const s of strokes)if(!s.lit){
    const style=emphasis?{color:'#afbbb1',dash:[]}:edgeKeys[s.e.t];
    const derived=s.e.t==='CANDIDATE_INPUT'||s.e.t==='SHARES_SUPPLIERS';
@@ -524,7 +546,7 @@ function labelLayer(id,p){
    }
    const mark=(cls,title,props)=>{
      const tag=text(layer,props.jump?'button':'span',title);tag.className=cls;
-     if(props.jump){tag.type='button';tag.title='查看'+title+'分支';tag.onmousedown=tag.onpointerdown=e=>e.stopPropagation();tag.onclick=e=>{e.stopPropagation();selectNode(props.jump,id,true);};}
+     if(props.jump){tag.type='button';tag.dataset.node=props.jump;tag.title='拖动移动簇，点击查看'+title+'分支';tag.onmousedown=tag.onpointerdown=e=>e.stopPropagation();tag.onclick=e=>{e.stopPropagation();selectNode(props.jump,id,true);};}
      marks.push({tag,...props});
    };
    if(focus?.isolated&&sc&&!sc.ids.size){const note=text(layer,'p','此情景中没有保留所选分支的节点。');note.className='empty-graph';}
@@ -533,7 +555,7 @@ function labelLayer(id,p){
    }
    for(const [key,g] of clusterInfo){
      if(sc||comparing)continue;
-     mark('graph-label cluster-title',key==='unplaced'?'工序待归属':nameOf(key),{pt:g.point,offset:-g.ry-13,priority:2,jump:p.ids.has(key)?key:null});
+     mark('graph-label cluster-title',key==='unplaced'?'工序待归属':nameOf(key),{anchor:p.ids.has(key)?key:null,pt:g.point,offset:-g.ry-13,priority:2,jump:p.ids.has(key)?key:null});
    }
    if(p.tier){
      const tier=p.tier,change=(group,page)=>selectNode(tier.root,focus.side,true,{group,page});
@@ -584,15 +606,21 @@ function labelLayer(id,p){
    }
    marks.sort((a,b)=>(a.priority??-1)-(b.priority??-1));
  }
- function draw(){
+ let phase=0,lastTime=0;
+ function draw(now=performance.now()){
    const z=p.graph.getScale()/devicePixelRatio,pan=p.graph.getPan(),w=host.clientWidth,h=host.clientHeight;
-   const key=[z,pan.x,pan.y,w,h,coordinateVersion,p.hovered].join('/');
+   const dt=Math.min(64,Math.max(0,now-lastTime));lastTime=now;
+   const water=id==='base'&&!active&&!focus&&!document.hidden&&!reduceMotion.matches&&el('water-motion').checked;
+   if(water&&!p.pointerHeld&&!spring&&!host.querySelector('.supply-pulse')&&!el('help').open)phase+=dt;
+   p.waterTime=water?Math.floor(phase/48)*.048:null;
+   const key=[z,pan.x,pan.y,w,h,coordinateVersion,p.hovered,p.waterTime].join('/');
    if(previous!==key){
      previous=key;drawEmblems(ctx,p,z,pan,w,h);const occupied=[];
      const budget=Math.max(7,Math.min(34,Math.floor(w*h/21000)));
      let nodeLabels=0;
      for(const m of marks){
-       let q=m.pt||coords.get(m.id);if(m.to){const b=coords.get(m.to);q={x:(q.x+b.x)/2,y:(q.y+b.y)/2};}
+       let q=m.anchor?coords.get(m.anchor):m.pt||coords.get(m.id);if(m.to){const b=coords.get(m.to);q={x:(q.x+b.x)/2,y:(q.y+b.y)/2};}
+       q=waterPoint(q,p.waterTime,z);
        if(m.tier){
          const px=(q.x-pan.x)*z+w/2,py=(q.y-pan.y)*z+h/2;
          const radius=emblemRadius(p,m.id,z);
@@ -652,22 +680,78 @@ function writePositions(list,skip){
  }coordinateVersion++;
 }
 function stopSpring(){
- if(!spring)return;cancelAnimationFrame(spring.frame);writePositions(spring.neighbors.map(n=>({id:n.id,x:n.x,y:n.y})));spring=null;
+ if(!spring)return;
+ cancelAnimationFrame(spring.frame);
+ writePositions(spring.neighbors.map(n=>({id:n.id,x:n.tx,y:n.ty})));spring=null;
 }
-function beginDrag(p,nodes){
- if(!nodes.length)return;stopSpring();const id=nodes[0].id,start={...coords.get(id)};
- const adjacent=new Set();for(const e of [...p.out.get(id)||[],...p.into.get(id)||[]])adjacent.add(e.a===id?e.b:e.a);
- const neighbors=[...adjacent].filter(i=>p.shown.has(i)&&i!==id).map(i=>({id:i,...coords.get(i)}));
- const s={id,start,neighbors,dx:0,dy:0,vx:0,vy:0,x:0,y:0,release:false,frame:0};spring=s;
- if(!focus?.isolated&&focus?.id!==id)selectNode(id,p.id,false);
- if(reduceMotion.matches||!neighbors.length)return;
- const tick=()=>{
-   if(s!==spring)return;
-   s.vx=(s.vx+(s.dx-s.x)*.19)*.71;s.vy=(s.vy+(s.dy-s.y)*.19)*.71;s.x+=s.vx;s.y+=s.vy;
-   writePositions(neighbors.map(n=>({id:n.id,x:n.x+s.x,y:n.y+s.y})));
-   if(s.release&&Math.abs(s.x)+Math.abs(s.y)+Math.abs(s.vx)+Math.abs(s.vy)<.12){stopSpring();return;}
-   s.frame=requestAnimationFrame(tick);
- };s.frame=requestAnimationFrame(tick);
+function beginDrag(p,id){
+ stopSpring();
+ const start=coords.get(id),kind=byId.get(id).kind,sector=branchLayout?.sector;
+ const groupOf=n=>sector?.get(n)??layoutGroup.get(n);
+ const isRoot=focus?.isolated&&focus.id===id;
+ const whole=isRoot&&(kind==='Stage'||kind==='Process'||p.tier);
+ const isHub=kind==='Process'||kind==='Stage'||(sector?.get(id)===id);
+ const siblings=[...p.shown].filter(n=>groupOf(n)===groupOf(id));
+ const anchor=!isHub&&groupOf(id)!==id&&p.shown.has(groupOf(id))?coords.get(groupOf(id)):null;
+ const radius=anchor?Math.max(85,...siblings.map(n=>Math.hypot(coords.get(n).x-anchor.x,coords.get(n).y-anchor.y)))+32:Infinity;
+ const adjacent=new Set([...p.out.get(id)||[],...p.into.get(id)||[]].map(e=>e.a===id?e.b:e.a));
+ const carried=[],neighbors=[];
+ for(const n of p.shown){
+   const q=coords.get(n),group=groupOf(n);
+   const member=whole||n===id||(isHub&&(group===id||(kind==='Stage'&&processStage.get(group)===id)));
+   const item={id:n,x:q.x,y:q.y,r:Math.min(23,typeSize[byId.get(n).kind])};
+   if(member)carried.push(item);
+   else neighbors.push({...item,tx:q.x,ty:q.y,vx:0,vy:0,linked:adjacent.has(n),same:group===groupOf(id)});
+ }
+ spring={id,start,anchor,radius,carried,neighbors,reach:carried.length>1?340:155,frame:0,last:0,released:false};
+}
+function moveDrag(dx,dy){
+ const s=spring;if(!s)return;
+ if(s.anchor){
+   const ax=s.start.x+dx-s.anchor.x,ay=s.start.y+dy-s.anchor.y,d=Math.hypot(ax,ay);
+   if(d>s.radius){dx+=ax*(s.radius/d-1);dy+=ay*(s.radius/d-1);}
+ }
+ const movers=s.carried.map(n=>({id:n.id,x:n.x+dx,y:n.y+dy,r:n.r}));
+ const reach2=s.reach*s.reach,force=Math.hypot(dx,dy);
+ for(const n of s.neighbors){
+   const dist2=(n.x-s.start.x)**2+(n.y-s.start.y)**2;
+   const near=Math.exp(-dist2/(2*reach2));
+   const far=.045*Math.exp(-dist2/(32*reach2));
+   const follow=(n.same ? .34 : .21)*near+far+(n.linked ? .06 : 0);
+   let x=n.x+dx*follow,y=n.y+dy*follow;
+   for(const m of movers){
+     const sx=x-m.x,sy=y-m.y,separation=Math.hypot(sx,sy),limit=n.r+m.r+8;
+     if(separation>=limit||force<1)continue;
+     const push=Math.min(limit-separation,force);
+     x+=push*(separation?sx/separation:1);y+=push*(separation?sy/separation:0);
+   }
+   n.tx=x;n.ty=y;
+ }
+ writePositions(movers);
+ if(branchLayout)branchLayout.edited=true;
+ if(reduceMotion.matches){writePositions(s.neighbors.map(n=>({id:n.id,x:n.tx,y:n.ty})));return;}
+ if(!s.frame)s.frame=requestAnimationFrame(relaxDrag);
+}
+function relaxDrag(now){
+ const s=spring;if(!s)return;
+ const dt=Math.min(2,Math.max(.2,(now-(s.last||now-16))/16.667));s.last=now;
+ const points=[];let energy=0;
+ for(const n of s.neighbors){
+   const q=coords.get(n.id),dx=n.tx-q.x,dy=n.ty-q.y;
+   const stiffness=n.linked||n.same ? .18 : .12;
+   n.vx=(n.vx+stiffness*dx*dt)*Math.pow(.64,dt);n.vy=(n.vy+stiffness*dy*dt)*Math.pow(.64,dt);
+   const rest=Math.max(Math.abs(dx),Math.abs(dy),Math.abs(n.vx),Math.abs(n.vy));
+   if(rest<.03)continue;
+   energy=Math.max(energy,rest);
+   points.push({id:n.id,x:q.x+n.vx*dt,y:q.y+n.vy*dt});
+ }
+ writePositions(points);s.frame=0;
+ if(energy>.10)s.frame=requestAnimationFrame(relaxDrag);
+ else if(s.released)stopSpring();
+}
+function releaseDrag(){
+ if(!spring)return;spring.released=true;
+ if(!spring.frame)stopSpring();
 }
 function renderPane(id,ns,es,changed=new Set()){
  destroyPane(id);const p={id,ns,es,changed,ids:new Set(ns.map(n=>n.id)),edgeMap:new Map(es.map(e=>[e.id,e])),...connectIndex(es)};
@@ -675,20 +759,16 @@ function renderPane(id,ns,es,changed=new Set()){
  const graph=new NeoGraph.NVL(el(id),ns.map(n=>nodeStyle(n)),es.map(e=>edgeStyle(e,p)),{layout:'free',renderer:'canvas',disableTelemetry:true,disableWebWorkers:true,minZoom:.02,maxZoom:5,initialZoom:.35});
  p.graph=graph;p.shown=new Set(p.ids);p.shownEdges=new Set(p.edgeMap.keys());panes.set(id,p);
  graph.setNodePositions(ns.map(n=>({id:n.id,...coords.get(n.id)})));
- const drag=new NeoGraph.DragNodeInteraction(graph),click=new NeoGraph.ClickInteraction(graph,{selectOnClick:false});
+ const click=new NeoGraph.ClickInteraction(graph,{selectOnClick:false});
  const pan=new NeoGraph.PanInteraction(graph),zoom=new NeoGraph.ZoomInteraction(graph);
  pan.updateCallback('onPan',pos=>{for(const other of panes.values())if(other!==p)other.graph.setPan(pos.x,pos.y);});
  zoom.updateCallback('onZoomAndPan',(level,x,y)=>{for(const other of panes.values())if(other!==p)other.graph.setZoomAndPan(level,x,y);});
- p.handlers=[drag,click,pan,zoom];
- drag.updateCallback('onDragStart',nodes=>beginDrag(p,nodes));
- const sync=nodes=>{writePositions(nodes.map(n=>({id:n.id,...graph.getPositionById(n.id)})),p);
-   if(spring){const q=coords.get(spring.id);spring.dx=Math.max(-60,Math.min(60,(q.x-spring.start.x)*.27));spring.dy=Math.max(-60,Math.min(60,(q.y-spring.start.y)*.27));}};
- drag.updateCallback('onDrag',sync);drag.updateCallback('onDragEnd',nodes=>{sync(nodes);if(spring){spring.dx=0;spring.dy=0;spring.release=true;if(!spring.frame)stopSpring();}});
+ p.handlers=[click,pan,zoom];
  function pick(evt){
    if(evt.target?.closest?.('.tier-caption'))return;
    if(performance.now()<=p.ignoreClickUntil)return;
    const hit=pickInk(p,evt);
-   if(hit?.edge)selectEdge(hit.edge,id);else if(hit?.node)selectNode(hit.node,id);else if(focus)backView();
+   if(hit?.edge)selectEdge(hit.edge,id);else if(hit?.node)selectNode(hit.node,id,true);else if(focus)backView();
  }
  click.updateCallback('onNodeClick',(_n,_hits,evt)=>pick(evt));
  click.updateCallback('onCanvasClick',pick);
@@ -797,5 +877,5 @@ function selectEdge(e,side){
  const d=el('detail');d.dataset.selected='true';const toolsBox=text(d,'div','');toolsBox.className='tools';
  action(toolsBox,nameOf(e.a),()=>selectNode(e.a,side));action(toolsBox,nameOf(e.b),()=>selectNode(e.b,side));action(toolsBox,'返回全图',()=>clearFocus());
 }
-function locate(id){if(!byId.has(id))return;selectNode(id,'base');frameIds([id]);}
+function locate(id){if(!byId.has(id))return;selectNode(id,'base');fitBranch();}
 

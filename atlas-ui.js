@@ -6,13 +6,15 @@ function rememberView(next){
  if(focus?.id&&next.id===focus.id&&next.side===focus.side&&next.kind===focus.kind&&!!next.isolated===!!focus.isolated&&next.group===focus.group&&next.page===focus.page&&!!next.full===!!focus.full)return;
  const camera=new Map([...panes].map(([id,p])=>[id,{zoom:p.graph.getScale(),...p.graph.getPan()}]));
  const detail=el('detail');
- previousViews.push({focus,camera,content:[...detail.childNodes],selected:detail.hasAttribute('data-selected'),scroll:el('inspector').parentElement.scrollTop});
+ const positions=branchLayout?.edited?[...branchLayout.original.keys()].map(id=>({id,...coords.get(id)})):null;
+ previousViews.push({focus,camera,positions,content:[...detail.childNodes],selected:detail.hasAttribute('data-selected'),scroll:el('inspector').parentElement.scrollTop});
  if(previousViews.length>16)previousViews.shift();
  el('back-view').disabled=false;
 }
 function backView(){
  const view=previousViews.pop();if(!view){clearFocus();return;}
  stopSpring();queryRevision++;choose(view.focus,false);selection=view.focus?.id||null;
+ if(view.positions&&branchLayout){writePositions(view.positions);branchLayout.edited=true;}
  const d=el('detail');d.replaceChildren(...view.content);
  if(view.selected)d.dataset.selected='true';else delete d.dataset.selected;
  for(const [id,c] of view.camera)panes.get(id)?.graph.setZoomAndPan(c.zoom,c.x,c.y);
@@ -20,20 +22,57 @@ function backView(){
 }
 function bindGestures(p){
  const host=el(p.id),events=new AbortController(),opts={capture:true,passive:false,signal:events.signal};
- let pair=null,blockTouch=false,start=null;
+ let pair=null,blockTouch=false,start=null,grab=null,suppressUntil=0;
+ function finishGrab(){
+   if(!grab)return;
+   const token=grab.pointer;grab=null;p.pointerHeld=false;
+   if(host.hasPointerCapture(token))host.releasePointerCapture(token);
+   releaseDrag();
+ }
+ host.addEventListener('pointerdown',e=>{
+   if(grab&&e.pointerId!==grab.pointer){finishGrab();return;}
+   if(!e.isPrimary||e.button!==0||blockTouch)return;
+   const tag=e.target.closest?.('[data-node]'),node=tag?.dataset.node||pickInk(p,e)?.node;
+   if(!node||!p.shown.has(node))return;
+   grab={node,pointer:e.pointerId,x:e.clientX,y:e.clientY,scale:p.graph.getScale()/devicePixelRatio,moved:false};
+   p.pointerHeld=true;host.setPointerCapture(e.pointerId);
+   e.preventDefault();e.stopImmediatePropagation();
+ },opts);
+ host.addEventListener('pointermove',e=>{
+   if(!grab||grab.pointer!==e.pointerId)return;
+   const dx=e.clientX-grab.x,dy=e.clientY-grab.y;
+   if(!grab.moved&&Math.hypot(dx,dy)>4){beginDrag(p,grab.node);grab.moved=true;}
+   if(grab.moved)moveDrag(dx/grab.scale,dy/grab.scale);
+   e.preventDefault();e.stopImmediatePropagation();
+ },opts);
+ host.addEventListener('pointerup',e=>{
+   if(!grab||grab.pointer!==e.pointerId)return;
+   const {moved,node}=grab;
+   if(moved)moveDrag((e.clientX-grab.x)/grab.scale,(e.clientY-grab.y)/grab.scale);
+   finishGrab();suppressUntil=performance.now()+380;p.ignoreClickUntil=suppressUntil;
+   e.preventDefault();e.stopImmediatePropagation();
+   if(!moved)selectNode(node,p.id,true);
+ },opts);
+ for(const type of ['pointercancel','lostpointercapture'])host.addEventListener(type,e=>{
+   if(grab?.pointer===e.pointerId){finishGrab();suppressUntil=performance.now()+300;p.ignoreClickUntil=suppressUntil;}
+ },opts);
+ for(const type of ['mousedown','mouseup','click','dblclick'])host.addEventListener(type,e=>{
+   if(grab||(e.detail!==0&&performance.now()<suppressUntil)){e.preventDefault();e.stopImmediatePropagation();}
+ },opts);
  const setCamera=(z,x,y)=>panes.forEach(pane=>pane.graph.setZoomAndPan(z,x,y));
  const center=(x,y)=>{const r=host.getBoundingClientRect();return {x:x-r.left-r.width/2,y:y-r.top-r.height/2};};
  function track(touches){
    const [a,b]=touches;return {...center((a.clientX+b.clientX)/2,(a.clientY+b.clientY)/2),span:Math.max(1,Math.hypot(b.clientX-a.clientX,b.clientY-a.clientY))};
  }
  host.addEventListener('touchstart',e=>{
-   if(e.touches.length<2)return;
+   if(e.touches.length<2){if(grab){e.preventDefault();e.stopImmediatePropagation();}return;}
+   finishGrab();
    const mid=track(e.touches),z=p.graph.getScale(),pan=p.graph.getPan();
    pair={...mid,z,worldX:pan.x+mid.x*devicePixelRatio/z,worldY:pan.y+mid.y*devicePixelRatio/z};blockTouch=true;
    e.preventDefault();e.stopImmediatePropagation();p.ignoreClickUntil=Infinity;
  },opts);
  host.addEventListener('touchmove',e=>{
-   if(!blockTouch)return;e.preventDefault();e.stopImmediatePropagation();
+   if(!blockTouch){if(grab){e.preventDefault();e.stopImmediatePropagation();}return;}e.preventDefault();e.stopImmediatePropagation();
    if(!pair||e.touches.length!==2)return;
    const mid=track(e.touches),z=Math.max(.02,Math.min(5,pair.z*mid.span/pair.span));
    setCamera(z,pair.worldX-mid.x*devicePixelRatio/z,pair.worldY-mid.y*devicePixelRatio/z);
@@ -51,7 +90,7 @@ function bindGestures(p){
  host.addEventListener('pointerdown',e=>{start=[e.clientX,e.clientY];},opts);
  host.addEventListener('pointermove',e=>{if(start&&e.buttons&&Math.hypot(e.clientX-start[0],e.clientY-start[1])>5&&!blockTouch)p.ignoreClickUntil=performance.now()+320;},opts);
  window.addEventListener('pointerup',()=>{start=null;},{signal:events.signal});
- return ()=>events.abort();
+ return ()=>{events.abort();finishGrab();};
 }
 const guideSteps=[
  {title:'从一家企业开始',body:'在搜索框输入企业或产品名。也可以直接点“ASML 供应什么？”，沿着箭头看它供应的设备。',sample:'ASML　→ 供应 →　EUV 光刻机',action:'在图中查看 ASML',run:()=>selectNode('P88','base',true)},
@@ -139,6 +178,8 @@ function wireAtlasUI(){
  el('ask-firm').onclick=()=>selectNode('P88','base',true);el('ask-product').onclick=()=>selectNode('N20','base',true);el('ask-stage').onclick=()=>selectNode('S2','base');
  let idle=performance.now(),hintIndex=0,pulse=null;
  const hints=el('idle-hints');hints.checked=pref('idleHints')!=='off';
+ const water=el('water-motion');water.checked=pref('waterMotion')!=='off';
+ water.onchange=()=>savePref('waterMotion',water.checked?'on':'off');
  hints.onchange=()=>savePref('idleHints',hints.checked?'on':'off');
  function stopPulse(){idle=performance.now();pulse?.remove();pulse=null;}
  for(const type of ['pointermove','pointerdown','keydown','wheel','scroll','visibilitychange'])document.addEventListener(type,stopPulse,{capture:true,passive:true});

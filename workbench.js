@@ -38,7 +38,12 @@ function prepare(ns,es){
  for(const [key,group] of groups){
    const [x,y]=anchors[key]||anchors.unplaced;
    group.sort((a,b)=>a.kind.localeCompare(b.kind)||String(a.hq).localeCompare(String(b.hq))||a.id.localeCompare(b.id));
-   group.forEach((n,i)=>{const theta=i*2.39996323,r=34+Math.sqrt(i)*22;coords.set(n.id,{x:x+1.14*r*Math.cos(theta),y:y+r*Math.sin(theta)});});
+   const tilt=.28*Math.sin(x/600+y/400),c=Math.cos(tilt),s=Math.sin(tilt);
+   group.forEach((n,i)=>{
+     const r=34+Math.sqrt(i)*22,theta=i*2.39996323+.18*Math.sin(r/110+tilt);
+     const u=1.2*r*Math.cos(theta),v=.89*r*Math.sin(theta)+.13*r*Math.sin(2*theta+tilt);
+     coords.set(n.id,{x:x+c*u-s*v,y:y+s*u+c*v});
+   });
  }
  for(const [id,k,first] of [['firm','Company','全部企业'],['product','Product','全部产品'],['process','Process','全部工序']]){
    options(id,ns.filter(n=>n.kind===k).map(n=>[n.id,nameOf(n.id)]).sort((a,b)=>a[1].localeCompare(b[1])),first);
