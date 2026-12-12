@@ -60,6 +60,61 @@ const guideSteps=[
 ];
 function pref(key){try{return localStorage.getItem('supply-atlas.'+key);}catch{return null;}}
 function savePref(key,value){try{localStorage.setItem('supply-atlas.'+key,value);}catch{}}
+function visibleSupplyRoutes(p,w,h){
+ const within=q=>q.x>=5&&q.y>=5&&q.x<=w-5&&q.y<=h-5;
+ const outgoing=new Map(),starts=[],routes=[];
+ for(const stroke of p?.strokes||[]){
+   if(!stroke.points.every(within))continue;
+   if(stroke.e.t==='SUPPLIES')starts.push(stroke);
+   else if(pathTypes.has(stroke.e.t)){
+     if(!outgoing.has(stroke.e.a))outgoing.set(stroke.e.a,[]);
+     outgoing.get(stroke.e.a).push(stroke);
+   }
+ }
+ function walk(path,seen){
+   const last=path.at(-1).e;
+   if(last.t==='IN_STAGE'){routes.push(path);return;}
+   for(const next of outgoing.get(last.b)||[]){
+     if(!seen.has(next.e.b))walk([...path,next],new Set([...seen,next.e.b]));
+   }
+ }
+ for(const s of starts)walk([s],new Set([s.e.a,s.e.b]));
+ return routes;
+}
+function animateSupplyRoute(host,path,overlay,valid){
+ const canvas=text(overlay,'canvas',''),bar=text(overlay,'div','');bar.className='route-caption';
+ const ids=[path[0].e.a,...path.map(s=>s.e.b)];
+ overlay.dataset.nodes=ids.join(' ');overlay.dataset.edges=path.map(s=>s.e.id).join(' ');
+ const tags=ids.map((id,i)=>{
+   if(i)text(bar,'small',' —'+relationVerb[path[i-1].e.t]+'→ ');
+   return text(bar,'b',nameOf(id));
+ });
+ const w=host.clientWidth,h=host.clientHeight,scale=devicePixelRatio,ctx=canvas.getContext('2d');
+ canvas.width=w*scale;canvas.height=h*scale;ctx.scale(scale,scale);
+ const start=performance.now(),step=650,finish=path.length*step+900;
+ function draw(now){
+   if(!overlay.isConnected)return;
+   const ms=now-start;
+   if(!valid()||ms>=finish){overlay.remove();return;}
+   const current=Math.min(path.length-1,Math.floor(ms/step));
+   const progress=Math.min(1,(ms-current*step)/step);
+   overlay.style.opacity=String(Math.min(1,ms/140,(finish-ms)/260));
+   tags.forEach((tag,i)=>tag.classList.toggle('visited',i<=current||i===current+1&&progress>.88));
+   ctx.clearRect(0,0,w,h);ctx.fillStyle='#f7f9f366';ctx.fillRect(0,0,w,h);
+   for(let i=0;i<=current;i++){
+     const stroke=path[i],points=stroke.points,fraction=i<current?1:progress;
+     const where=(points.length-1)*fraction,index=Math.min(points.length-2,Math.floor(where));
+     const a=points[index],b=points[index+1],t=where-index;
+     const end={x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
+     const segment={...stroke,points:[...points.slice(0,index+1),end],len:stroke.len*fraction};
+     strokeRelation(ctx,segment,{color:'#fff',dash:[]},5,.92,0);
+     strokeRelation(ctx,segment,edgeKeys[stroke.e.t],2.3,1,3);
+     if(i===current){ctx.fillStyle=edgeKeys[stroke.e.t].color;ctx.beginPath();ctx.arc(end.x,end.y,3.5,0,2*Math.PI);ctx.fill();}
+   }
+   requestAnimationFrame(draw);
+ }
+ requestAnimationFrame(draw);
+}
 function wireAtlasUI(){
  const help=el('help'),invite=el('welcome'),nextTime=el('help-pref');
  let page=0,terms=false;
@@ -89,20 +144,13 @@ function wireAtlasUI(){
  for(const type of ['pointermove','pointerdown','keydown','wheel','scroll','visibilitychange'])document.addEventListener(type,stopPulse,{capture:true,passive:true});
  window.addEventListener('resize',stopPulse);reduceMotion.addEventListener('change',stopPulse);
  setInterval(()=>{
-   if(focus||active||document.hidden||help.open||!hints.checked||reduceMotion.matches||performance.now()-idle<5000)return;
+   if(focus||active||pulse?.isConnected||document.hidden||help.open||!hints.checked||reduceMotion.matches||performance.now()-idle<5000)return;
    const host=el('base'),p=panes.get('base'),w=host.clientWidth,h=host.clientHeight;
-   const inside=q=>q.x>22&&q.y>20&&q.x<w-22&&q.y<h-35;
-   const edges=(p?.strokes||[]).filter(s=>s.e.t==='SUPPLIES'&&s.len>45&&s.points.every(inside));
-   if(!edges.length)return;
-   idle=performance.now();const s=edges[(hintIndex++*17)%edges.length],a=s.points[0],b=s.points.at(-1);
+   const routes=visibleSupplyRoutes(p,w,h);
+   idle=performance.now();if(!routes.length)return;
+   const path=routes[(hintIndex++*17)%routes.length];
    pulse=text(host,'div','');pulse.className='supply-pulse';pulse.setAttribute('aria-hidden','true');
-   const line=text(pulse,'i',''),caption=text(pulse,'span',nameOf(s.e.b));
-   const length=Math.hypot(b.x-a.x,b.y-a.y);
-   line.style.cssText='left:'+a.x+'px;top:'+a.y+'px;width:'+length+'px;rotate:'+Math.atan2(b.y-a.y,b.x-a.x)+'rad';
-   caption.style.left=Math.max(72,Math.min(w-72,b.x))+'px';caption.style.top=(b.y+8)+'px';
-   const current=pulse;line.animate([{transform:'scaleX(0)',opacity:0},{offset:.16,opacity:.85},{offset:.7,transform:'scaleX(1)',opacity:.85},{transform:'scaleX(1)',opacity:0}],1400);
-   caption.animate([{opacity:0},{offset:.48,opacity:0},{offset:.68,opacity:1},{offset:.83,opacity:1},{opacity:0}],1600);
-   setTimeout(()=>{current.remove();if(pulse===current)pulse=null;},1600);
+   animateSupplyRoute(host,path,pulse,()=>!focus&&!active&&!document.hidden&&!help.open&&hints.checked&&!reduceMotion.matches);
  },350);
 }
 

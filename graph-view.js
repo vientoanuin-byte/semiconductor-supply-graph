@@ -21,6 +21,60 @@ const edgeKeys={
 };
 let focus=null,spring=null,coordinateVersion=0,clusterInfo=new Map();
 let branchLayout=null;
+// Use a spanning tree only to assign positions. Every edge of the union is
+// rendered separately, including supplies to products in another sector.
+function layoutSectors(rows,edges){
+ const root=focus.id,links=new Map([...rows.keys()].map(id=>[id,new Set()]));
+ for(const e of edges.values()){links.get(e.a).add(e.b);links.get(e.b).add(e.a);}
+ const parent=new Map([[root,null]]),children=new Map(),queue=[root];
+ for(let i=0;i<queue.length;i++){
+   const id=queue[i],next=[...links.get(id)].filter(n=>!parent.has(n));
+   next.sort((a,b)=>nameOf(a).localeCompare(nameOf(b),'zh-CN'));
+   children.set(id,next);
+   for(const n of next){parent.set(n,id);queue.push(n);}
+ }
+ if(queue.length!==rows.size)return false;
+ const weight=new Map();
+ for(const id of queue.slice().reverse()){
+   const sum=children.get(id).reduce((s,n)=>s+weight.get(n),0);
+   weight.set(id,Math.max(rows.get(id).kind==='Process'?14:1, sum+.45));
+ }
+ const host=el('base'),aspect=Math.max(.72,Math.min(1.9,host.clientWidth/host.clientHeight));
+ const rx=680*Math.sqrt(aspect),ry=680/Math.sqrt(aspect);
+ const targets=[{id:root,x:0,y:0}],sector=new Map();
+ let leaf=0;
+ function place(id,start,end,depth,group){
+   const list=children.get(id),sum=list.reduce((s,n)=>s+weight.get(n),0);
+   let angle=start;
+   for(const child of list){
+     const step=(end-start)*weight.get(child)/sum,mid=angle+step/2;
+     const n=rows.get(child),g=group||child;
+     let r=Math.min(.81,.40+depth*.112);
+     if(n.kind==='Company')r=.89+(leaf++%3)*.086;
+     else if(n.kind==='Process'&&depth===1)r=.39;
+     else if(n.kind==='Stage')r=.36;
+     targets.push({id:child,x:rx*r*Math.cos(mid),y:ry*r*Math.sin(mid)});
+     sector.set(child,g);
+     const pad=Math.min(step*.09,depth===1?.022:.009);
+     place(child,angle+pad,angle+step-pad,depth+1,g);
+     angle+=step;
+   }
+ }
+ place(root,-Math.PI/2,Math.PI*1.5,1,null);
+ // Separate small families with nearly coincident leaves without changing
+ // their sector or merging any of their company identities.
+ for(let pass=0;pass<10;pass++){
+   for(let i=1;i<targets.length;i++)for(let j=1;j<i;j++){
+     const a=targets[i],b=targets[j],dx=a.x-b.x,dy=a.y-b.y,d=Math.hypot(dx,dy);
+     const gap=(rows.get(a.id).kind==='Company'?11:18)+(rows.get(b.id).kind==='Company'?11:18);
+     if(d>=gap)continue;
+     const shift=(gap-d)*.5/(d||1);
+     a.x+=(dx||.01)*shift;a.y+=dy*shift;b.x-=(dx||.01)*shift;b.y-=dy*shift;
+   }
+ }
+ branchLayout={original:new Map(targets.map(t=>[t.id,{...coords.get(t.id)}])),spine:new Set(),sector,parent,aspect};
+ writePositions(targets);fitBranch();return true;
+}
 function restoreLayout(){
  if(!branchLayout)return;
  writePositions([...branchLayout.original].map(([id,q])=>({id,...q})));branchLayout=null;
@@ -32,6 +86,7 @@ function layOutBranch(){
    p.scope?.edges.forEach(id=>{const e=p.edgeMap.get(id);if(e)edges.set(id,e);});
  }
  if(!rows.size)return;
+ if(rows.size>=30&&focus.kind==='node'&&layoutSectors(rows,edges))return;
  const products=[...rows.values()].filter(n=>n.kind==='Product'),depth=new Map(products.map(n=>[n.id,0]));
  for(let i=0;i<products.length;i++){
    let updated=false;
@@ -276,6 +331,10 @@ const processIcons=new Map(Object.entries({
  N78:'M3 17h4l3-11 4 13 3-8h4'
 }).map(([id,path])=>[id,new Path2D(path)]));
 function emblemRadius(p,id,zoom){
+ if(branchLayout?.sector){
+   const radius={Stage:37,Process:24,Product:13,Company:10}[byId.get(id).kind];
+   return Math.max(2,Math.min(32,radius*zoom));
+ }
  const max=p.tier?(id===p.tier.root?32:21):48;
  return Math.max(2.8,Math.min(max,typeSize[byId.get(id).kind]*zoom));
 }
@@ -311,18 +370,39 @@ function buildStrokes(p,at,z){
    const lane=p.lanes.get(e.id)||0,bend=lane*Math.min(len*.24,20);
    const ra=emblemRadius(p,e.a,z),rb=emblemRadius(p,e.b,z);
    const t0=Math.min(.47,ra/len),t1=1-Math.min(.47,rb/len);
-   const curved=focus?.isolated&&branchLayout&&!p.tier&&p.scope?.ids.size<75;
+   const sectors=branchLayout?.sector;
+   const primary=sectors&&(branchLayout.parent.get(e.a)===e.b||branchLayout.parent.get(e.b)===e.a);
+   const curved=focus?.isolated&&branchLayout&&!p.tier&&!sectors&&p.scope?.ids.size<75;
    const skip=curved&&!branchLayout.spine.has(e.a+'|'+e.b)&&Math.abs(branchLayout.vertical?dy:dx)> (branchLayout.vertical?190:290)*z;
    const pt=t=>{
+     if(sectors){
+       const hubA=at(sectors.get(e.a)||e.a),hubB=at(sectors.get(e.b)||e.b);
+       const sibling=sectors.get(e.a)===sectors.get(e.b),pull=primary?.12:sibling?.44:.69;
+       const u=1-t,ca={x:a.x+.32*dx+pull*(hubA.x-a.x),y:a.y+.32*dy+pull*(hubA.y-a.y)};
+       const cb={x:b.x-.32*dx+pull*(hubB.x-b.x),y:b.y-.32*dy+pull*(hubB.y-b.y)};
+       return {x:u*u*u*a.x+3*u*u*t*ca.x+3*u*t*t*cb.x+t*t*t*b.x-4*t*u*dy/len*bend,
+         y:u*u*u*a.y+3*u*u*t*ca.y+3*u*t*t*cb.y+t*t*t*b.y+4*t*u*dx/len*bend};
+     }
      const smooth=t*t*(3-2*t);
      const tx=curved&&branchLayout.vertical?smooth:t,ty=curved&&!branchLayout.vertical?smooth:t;
      const bow=skip?-Math.min(50*z,len*.2)*Math.sin(Math.PI*t):0;
      return {x:a.x+dx*tx-4*t*(1-t)*dy/len*bend+(curved&&branchLayout.vertical?bow:0),y:a.y+dy*ty+4*t*(1-t)*dx/len*bend+(curved&&!branchLayout.vertical?bow:0)};
    };
-   const steps=curved?20:bend?8:1;
-   const points=Array.from({length:steps+1},(_,i)=>pt(t0+(t1-t0)*i/steps));
+   const steps=sectors||curved?20:bend?8:1;
+   let points=Array.from({length:steps+1},(_,i)=>pt(sectors?i/steps:t0+(t1-t0)*i/steps));
+   if(sectors){
+     // A bundle bends independently of the straight-line length. Clip its
+     // own polyline to both glyphs, including when a node was dragged.
+     const boundary=(node,point,radius)=>{
+       const x=point.x-node.x,y=point.y-node.y,f=radius/Math.max(.01,Math.hypot(x,y));
+       return {x:node.x+x*f,y:node.y+y*f};
+     };
+     const first=points.findIndex(q=>Math.hypot(q.x-a.x,q.y-a.y)>ra);
+     const last=points.findLastIndex(q=>Math.hypot(q.x-b.x,q.y-b.y)>rb);
+     if(first>=0&&last>=first)points=[boundary(a,points[first],ra),...points.slice(first,last+1),boundary(b,points[last],rb)];
+   }
    const lit=p.scope?p.scope.edges.has(e.id):p.changed.has(e.id);
-   out.push({e,points,lit,mid:pt(.5),len:len*(t1-t0)});
+   out.push({e,points,lit,primary,mid:pt(.5),len:len*(t1-t0)});
  }
  return out;
 }
@@ -381,9 +461,19 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    const dense=foreground.length>30;
    if(!dense)for(const s of foreground)strokeRelation(ctx,s,{color:'#f9faf5',dash:[]},width(s)+4,1,0);
    for(const s of foreground){
+     if(branchLayout?.sector){
+       const related=p.hovered===s.e.id||p.hovered===s.e.a||p.hovered===s.e.b;
+       const alpha=p.hovered ? .10 : s.primary ? .62 : .20;
+       if(!related)strokeRelation(ctx,s,edgeKeys[s.e.t],s.primary?1.2:.8,alpha,s.len>17?1.8:0);
+       continue;
+     }
      const accent=branchLayout?.spine.has(s.e.a+'|'+s.e.b);
      const alpha=accent?1:dense?.46:branchLayout?.spine.size ? .63 : 1;
      strokeRelation(ctx,s,edgeKeys[s.e.t],accent?width(s)+1.5:dense?Math.min(1.4,width(s)):width(s)+.65,alpha,dense&&zoom<.48?1.35:2.7);
+   }
+   if(branchLayout?.sector&&p.hovered){
+     for(const s of foreground)if(p.hovered===s.e.id||p.hovered===s.e.a||p.hovered===s.e.b)
+       strokeRelation(ctx,s,edgeKeys[s.e.t],2.25,1,3.1);
    }
  }
  if(p.id==='sim'&&!p.scope&&active?.removed.size){
@@ -423,6 +513,8 @@ function labelLayer(id,p){
  function refresh(){
    layer.replaceChildren();marks=[];previous='';
    host.classList.toggle('tier-map',!!p.tier);
+   host.classList.toggle('sector-map',!!(focus?.isolated&&!p.tier&&focus.kind==='node'&&p.scope?.ids.size>=30));
+   p.hovered=null;
    toolsBar.replaceChildren();toolsBar.hidden=!p.tier;
    const sc=p.scope,subjects=new Set();
    const comparing=!sc&&!!active&&(active.hits.length>0||active.removed.size>0);
@@ -494,7 +586,7 @@ function labelLayer(id,p){
  }
  function draw(){
    const z=p.graph.getScale()/devicePixelRatio,pan=p.graph.getPan(),w=host.clientWidth,h=host.clientHeight;
-   const key=[z,pan.x,pan.y,w,h,coordinateVersion].join('/');
+   const key=[z,pan.x,pan.y,w,h,coordinateVersion,p.hovered].join('/');
    if(previous!==key){
      previous=key;drawEmblems(ctx,p,z,pan,w,h);const occupied=[];
      const budget=Math.max(7,Math.min(34,Math.floor(w*h/21000)));
@@ -533,13 +625,19 @@ function labelLayer(id,p){
  host.onpointermove=evt=>{
    cancelAnimationFrame(pointerFrame);pointerFrame=requestAnimationFrame(()=>{
      if(evt.buttons||!p.graph){tip.hidden=true;return;}
-     const hit=pickInk(p,evt);if(!hit){tip.hidden=true;return;}const b=host.getBoundingClientRect(),e=hit.edge;
+     const hit=pickInk(p,evt);p.hovered=branchLayout?.sector?(hit?.node||hit?.edge?.id):null;
+     if(!hit){tip.hidden=true;return;}const b=host.getBoundingClientRect(),e=hit.edge;
      tip.textContent=hit.node?nameOf(hit.node)+' · '+kinds[byId.get(hit.node).kind]:nameOf(e.a)+' —'+relationVerb[e.t]+'→ '+nameOf(e.b)+(e.year?' · '+e.year:'')+((e.available??e.pct)!=null?' · '+Number((e.available??e.pct).toFixed(2))+'%':'');
      tip.hidden=false;tip.style.left=Math.max(2,Math.min(evt.clientX-b.left+12,b.width-tip.offsetWidth-4))+'px';tip.style.top=Math.max(0,Math.min(evt.clientY-b.top+14,b.height-tip.offsetHeight))+'px';
    });
  };
- host.onpointerleave=()=>{cancelAnimationFrame(pointerFrame);tip.hidden=true;};
+ host.onpointerleave=()=>{cancelAnimationFrame(pointerFrame);p.hovered=null;tip.hidden=true;};
  const resize=new ResizeObserver(()=>{
+   if(p.id==='base'&&branchLayout?.sector){
+     const aspect=Math.max(.72,Math.min(1.9,host.clientWidth/host.clientHeight));
+     if(Math.abs(aspect-branchLayout.aspect)>.12){restoreLayout();layOutBranch();}else fitBranch();
+     return;
+   }
    if(!p.tier||!branchLayout?.tier||p.id!=='base')return;
    const narrow=Math.min(...[...panes.keys()].map(key=>el(key).clientWidth))<570;
    if(narrow!==branchLayout.narrow){restoreLayout();tierLayout();}else fitTier();
@@ -665,11 +763,12 @@ function stageEvidence(id,p,detail){
 }
 function selectNode(id,side='base',isolated=Boolean(focus?.isolated),options={}){
  const p=panes.get(side);if(!p?.ids.has(id))return;
- selection=id;choose({kind:'node',id,side,isolated,...options});const n=byId.get(id),d=el('detail');d.dataset.selected='true';d.replaceChildren();
+ const full=options.full??(isolated&&!p.tier&&!options.group);
+ selection=id;choose({kind:'node',id,side,isolated,...options,full});const n=byId.get(id),d=el('detail');d.dataset.selected='true';d.replaceChildren();
  text(d,'div',(side==='sim'?'政策情景':'基准网络')+' / '+kinds[n.kind]+'  '+id).className='eyebrow';text(d,'h2',nameOf(id));
  if(n.hq)text(d,'p','总部地域 · '+(geography[n.hq]?.[0]||n.hq));const toolsBox=text(d,'div','');toolsBox.className='tools';
  action(toolsBox,isolated?'还原周边':'仅看此分支',()=>{selectNode(id,side,!isolated);if(isolated)fitBranch();});action(toolsBox,'返回全图',()=>clearFocus());
- if(p.tier||options.full)action(toolsBox,options.full?'按层浏览':'展开全部关系',()=>selectNode(id,side,true,{full:!options.full}));
+ if(isolated&&(p.tier||n.kind!=='Company'||p.scope.ids.size>26))action(toolsBox,p.tier?'展开全部关系':'按层浏览',()=>selectNode(id,side,true,{full:!!p.tier}));
  if(n.kind==='Company')action(toolsBox,'模拟企业退出',()=>{configurePolicy('exit',id);el('policy').requestSubmit();});
  if(n.kind==='Stage'||n.kind==='Process')stageEvidence(id,p,d);
  const paths=chainPaths(id,p);
@@ -687,7 +786,7 @@ function selectNode(id,side='base',isolated=Boolean(focus?.isolated),options={})
  const edges=[...p.out.get(id)||[],...p.into.get(id)||[]],list=text(d,'details','');list.open=n.kind!=='Company'&&!p.tier;text(list,'summary','有向关系 · '+edges.length);
  for(const e of edges)action(list,nameOf(e.a)+' —'+relationVerb[e.t]+'→ '+nameOf(e.b),()=>selectEdge(e,side));
  if(isolated)fitBranch();
- if(p.tier&&matchMedia('(max-width:690px)').matches){
+ if((p.tier||branchLayout?.sector)&&matchMedia('(max-width:690px)').matches){
    const board=el(side).closest('article'),bounds=board.getBoundingClientRect();
    if(bounds.top<0||bounds.bottom>innerHeight)board.scrollIntoView({block:'start'});
  }
