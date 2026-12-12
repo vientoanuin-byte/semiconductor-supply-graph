@@ -19,7 +19,7 @@ function text(parent,tag,value){const n=document.createElement(tag);n.textConten
 function prepare(ns,es){
  const ids=new Set(ns.map(n=>n.id));
  if(!ids.size||ids.size!==ns.length||es.some(e=>!ids.has(e.a)||!ids.has(e.b)))throw Error('节点或关系不完整。');
- stopSpring();restoreLayout();restoreExitPositions();
+ stopSpring();restoreLayout();
  model={nodes:ns,edges:es.map((e,i)=>({...e,id:'edge'+i}))};
  byId=new Map(ns.map(n=>[n.id,n]));supplies=model.edges.filter(e=>e.t==='SUPPLIES');
  const groups=new Map(), votes=new Map();
@@ -155,21 +155,6 @@ function fitComparison(ids){
  const zoom=Math.max(.02,Math.min(1.65,Math.max(45,width-112)/(x2-x1+100),Math.max(45,height-84)/(y2-y1+100)))*window.devicePixelRatio;
  panes.forEach(p=>p.graph.setZoomAndPan(zoom,(x1+x2)/2,(y1+y2)/2));
 }
-let exitPositions=null;
-function restoreExitPositions(){
- if(!exitPositions)return;
- for(const [id,point] of exitPositions)coords.set(id,point);
- exitPositions=null;
-}
-function arrangeExit(result){
- const products=[...new Set(result.markets.map(m=>m.id))],firm=[...result.removed][0];
- const peers=new Set(result.edges.filter(e=>result.survivingEdges.has(e.id)).map(e=>e.a));
- const slots=new Map([[firm,{x:-138,y:0}]]);
- products.forEach((id,i)=>slots.set(id,{x:140,y:(i-(products.length-1)/2)*76}));
- [...peers].forEach((id,i)=>slots.set(id,{x:-240,y:(i-(peers.size-1)/2)*44+(i>=peers.size/2?24:-24)}));
- exitPositions=new Map([...slots.keys()].map(id=>[id,coords.get(id)]));
- for(const [id,point] of slots)coords.set(id,point);
-}
 function isShockLayer(p){
  return p.id==='sim'&&!!active&&(active.removed.size>0||active.rule.rate>0&&active.hits.length>0);
 }
@@ -188,22 +173,16 @@ function updateImpactBars(result){
 }
 function apply(){
  preview();
- clearViewHistory();stopSpring();restoreLayout();restoreExitPositions();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=false;panelToggle('filters','filter-panel',false);
+ clearViewHistory();stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=false;panelToggle('filters','filter-panel',false);
  active=simulate(readRule());el('comparison').hidden=false;el('panes').classList.add('split');el('result').hidden=false;
- if(active.rule.exit&&active.removed.size===1)arrangeExit(active);
+
  renderPane('base',model.nodes,model.edges);
  el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
- renderPane('sim',active.nodes,active.edges,active.rule.exit?active.survivingEdges:active.rule.rate?active.changed:new Set());el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
+ renderPane('sim',active.nodes,active.edges,active.rule.rate>0&&active.rule.rate<100?active.changed:new Set());el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
  updateImpactBars(active);
  document.querySelector('.workspace').classList.toggle('exit-mode',active.rule.exit);
- const affected=new Set(active.hits.flatMap(e=>[e.a,e.b]));
- if(active.rule.exit)targets(active.rule).firms.forEach(id=>affected.add(id));
- const focusIds=affected.size&&affected.size<60?[...affected]:model.nodes.map(n=>n.id);
- if(active.rule.exit&&active.removed.size===1){
-   const extra=active.edges.filter(e=>active.survivingEdges.has(e.id)).map(e=>e.a);
-   focusIds.push(...new Set(extra));
- }
- fitComparison(focusIds);
+ fitComparison(model.nodes.map(n=>n.id));
+ scenarioLens.show(panes.get('sim'));
  const box=el('summary');box.replaceChildren();const {markets,rule}=active;
  text(box,'p',[rule.exit?'节点退出':'供给收缩 '+rule.rate+'%',rule.region,rule.firm&&nameOf(rule.firm),rule.product&&nameOf(rule.product),rule.process&&nameOf(rule.process),rule.year].filter(Boolean).join(' · '));
  if(!rule.exit&&active.hits.length)text(box,'p',rule.rate===100?'断供记录从右图移除。':rule.rate>0?'右图橙色虚线表示限供，保留供给关系，节点数和关系数不变。':'本次强度为零，两侧网络一致。');
@@ -221,8 +200,9 @@ function apply(){
  el('result').parentElement.scrollTop=0;
 }
 function reset(){
+ scenarioLens.clear();
  document.querySelector('.workspace').classList.remove('exit-mode');
- clearViewHistory();stopSpring();restoreLayout();restoreExitPositions();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=true;
+ clearViewHistory();stopSpring();restoreLayout();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=true;
  el('before-impact').hidden=el('after-impact').hidden=true;
  active=null;el('comparison').hidden=true;el('panes').classList.remove('split');el('result').hidden=true;destroyPane('sim');
  renderPane('base',model.nodes,model.edges);el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
@@ -250,12 +230,14 @@ el('credentials').onchange=async e=>{
  }catch(err){el('source').textContent=prev+' · '+err.message;}finally{e.target.value='';el('connect').disabled=false;}
 };
 el('source').textContent='公开全图快照 · '+new Date(seed.timestamp).toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'});
+const scenarioLens=createScenarioLens();
 wireCommands();prepare(seed.nodes,seed.edges);
 const entry=new URLSearchParams(location.search),companyName=entry.get('company');
 const branchId=entry.get('branch');
 if(branchId&&byId.has(branchId)){
  const neighbors=['direct','neighbors'].includes(entry.get('view'));
- selectNode(branchId,'base',!neighbors,{neighbors,full:!neighbors});
+ selectNode(branchId,'base',!neighbors,{neighbors});
+ if(entry.get('view')==='metrics')toggleMetricView(branchId,'base');
 }else if(companyName){
  const company=model.nodes.find(n=>n.kind==='Company'&&n.name===companyName);
  if(company){

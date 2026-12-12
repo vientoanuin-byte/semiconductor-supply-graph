@@ -136,3 +136,82 @@ function nodeInsights(d,p,id,edges,scope,openNeighbors){
  if(!group.size)text(list,'p','当前网络没有直接邻居。');
  flip(!!openNeighbors);
 }
+
+function closeMetricView(){
+ const host=el('metric-view');if(host.hidden)return;
+ host.hidden=true;host.replaceChildren();el('panes').inert=false;
+ for(const b of el('detail').querySelectorAll('[data-metrics]')){b.textContent='指标对比';b.setAttribute('aria-pressed','false');}
+}
+function toggleMetricView(id,side){
+ const host=el('metric-view');
+ if(!host.hidden){closeMetricView();return;}
+ const p=panes.get(side),kind=byId.get(id).kind,peers=p.ns.filter(n=>n.kind===kind);
+ const values=networkStats(p),base=networkStats(panes.get('base')),sim=active&&networkStats(panes.get('sim'));
+ const trigger=el('detail').querySelector('[data-metrics]');
+ if(trigger){trigger.textContent='返回网络';trigger.setAttribute('aria-pressed','true');}
+ host.hidden=false;el('panes').inert=true;
+ const head=text(host,'div','');head.className='metrics-head';
+ const title=text(head,'div','');
+ text(title,'small',(side==='base'?'基准网络':'政策情景')+'　/　'+peers.length+' 个'+kinds[kind]+'节点');
+ text(title,'h2',nameOf(id));
+ action(head,'返回网络',closeMetricView);
+ const deck=text(host,'div','');deck.className='metric-plots';
+ const panel=text(deck,'div','');panel.className='metric-distributions';
+ text(panel,'h3','同类节点分布');
+ text(panel,'p','每点代表一个节点，深色圆点为当前选择。各行从 0 到同类最高值。');
+ const ranks=text(deck,'div','');ranks.className='metric-league';
+ const controls=[];
+ for(const [key,label] of statFields){
+   const value=values.get(id)[key],max=Math.max(...peers.map(n=>values.get(n.id)[key]));
+   const scale=x=>max>1e-10?x/max:0;
+   const button=action(panel,'',()=>rankBy(key));button.dataset.field=key;
+   const heading=text(button,'span','');text(heading,'b',label);text(heading,'strong',statValue(value));
+   const plot=text(button,'span','');plot.className='point-strip';
+   const levels=new Map();
+   for(const n of peers){
+     const offset=scale(values.get(n.id)[key]),bin=Math.round(offset*60),i=levels.get(bin)||0;
+     levels.set(bin,i+1);
+     const mark=text(plot,'i','');mark.title=nameOf(n.id)+' · '+statValue(values.get(n.id)[key]);
+     mark.style.left=(100*offset)+'%';mark.style.top=(50+([0,-1,1,-2,2][i%5])*15)+'%';
+     if(n.id===id)mark.className='current-dot';
+   }
+   const axis=text(button,'span','');axis.className='axis';
+   text(axis,'small','0');text(axis,'small',statValue(max));
+   controls.push(button);
+ }
+ function rankBy(key){
+   for(const button of controls)button.setAttribute('aria-pressed',String(button.dataset.field===key));
+   ranks.replaceChildren();
+   const [,label,def]=statFields.find(f=>f[0]===key);
+   const list=peers.map(n=>({id:n.id,value:values.get(n.id)[key],a:base.get(n.id)?.[key],b:sim?.get(n.id)?.[key]}));
+   const max=Math.max(...list.flatMap(v=>[v.a||0,v.b||0]))||1;
+   list.sort((a,b)=>b.value-a.value||nameOf(a.id).localeCompare(nameOf(b.id),'zh-CN'));
+   const self=values.get(id)[key],position=1+list.filter(v=>v.value>self+1e-9).length;
+   const top=text(ranks,'div','');top.className='league-head';
+   text(top,'h3',label);text(top,'strong','第 '+position+' / '+list.length+' 名');
+   text(ranks,'p',def);
+   const legend=text(ranks,'div','');legend.className='league-legend';
+   text(legend,'b','基准');if(sim)text(legend,'b','情景');
+   const locate=action(legend,'定位当前节点',()=>selectedRow.scrollIntoView({block:'nearest'}));
+   const rows=text(ranks,'div','');rows.className='league-body';rows.tabIndex=0;
+   rows.setAttribute('aria-label',label+'排名');
+   let selectedRow,rank=0,last=Infinity;
+   list.forEach((v,i)=>{
+     if(last-v.value>1e-9){rank=i+1;last=v.value;}
+     const row=text(rows,'div','');row.className='league-row';
+     if(v.id===id){selectedRow=row;row.classList.add('chosen');}
+     text(row,'small',rank);
+     const node=text(row,'span',nameOf(v.id));node.title=nameOf(v.id);
+     const bars=text(row,'div','');bars.className='league-bars';
+     const numbers=text(row,'div','');
+     for(const x of sim?[v.a,v.b]:[v.a]){
+       const line=text(bars,'i','');line.style.width=(100*(x||0)/max)+'%';
+       text(numbers,'b',x==null?'已退出':statValue(x));
+     }
+   });
+   locate.hidden=rows.scrollHeight<=rows.clientHeight;
+   if(selectedRow)rows.scrollTop=Math.max(0,selectedRow.offsetTop-rows.clientHeight/2);
+ }
+ rankBy('eigen');
+ if(matchMedia('(max-width:690px)').matches)host.scrollIntoView({block:'start'});
+}

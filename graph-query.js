@@ -96,7 +96,7 @@ function wireCommands(){
  el('facet-input').oninput=facetChoices;el('facet-input').onfocus=facetChoices;
  el('facet-input').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el('facet-list').querySelector('button')?.click();}if(e.key==='ArrowDown'){e.preventDefault();el('facet-list').querySelector('button')?.focus();}};
  document.addEventListener('click',e=>{if(!e.target.closest('.facets'))el('facet-list').hidden=true;});
- document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!el('help').open&&!e.defaultPrevented){el('facet-list').hidden=true;panelToggle('examples','query-examples',false);if(focus)backView();else panelToggle('filters','filter-panel',false);}});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!el('help').open&&!el('lens-dialog').open&&!e.defaultPrevented){el('facet-list').hidden=true;panelToggle('examples','query-examples',false);if(focus)backView();else panelToggle('filters','filter-panel',false);}});
  document.querySelectorAll('[data-demo]').forEach(b=>b.onclick=()=>configurePolicy(b.dataset.demo));
 }
 

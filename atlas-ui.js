@@ -12,6 +12,7 @@ function rememberView(next){
  el('back-view').disabled=false;
 }
 function backView(){
+ if(!el('metric-view').hidden){closeMetricView();return;}
  const view=previousViews.pop();if(!view){clearFocus();return;}
  stopSpring();queryRevision++;choose(view.focus,false);selection=view.focus?.peek||view.focus?.id||null;
  if(view.positions&&branchLayout){writePositions(view.positions);branchLayout.edited=true;}
@@ -116,10 +117,10 @@ function visibleSupplyRoutes(p,w,h){
  }
  const routes=[];
  for(const rows of buyers.values()){
-   for(let i=0;i<rows.length;i++){
-     const a=rows[i],b=rows.find(r=>r.stroke.e.a!==a.stroke.e.a&&r.up.e.b!==a.up.e.b);
-     if(b&&a.up.e.b>b.up.e.b)continue;
-     routes.push(b?[a.up,b.up,a.down,a.stroke,b.stroke]:[a.up,a.down,a.stroke]);
+   for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){
+     const a=rows[i],b=rows[j];
+     if(a.stroke.e.a===b.stroke.e.a||a.up.e.b===b.up.e.b)continue;
+     routes.push([a.up,b.up,a.down,a.stroke,b.stroke]);
    }
  }
  // Alternate downstream firms before comparing other equipment makers.
@@ -131,64 +132,111 @@ function animateSupplyRoute(host,path,overlay,valid){
  const candidates=path.filter(s=>s.e.t==='CANDIDATE_INPUT');
  const upstream=candidates.map(s=>s.e.a),downstream=candidates[0].e.b;
  overlay.dataset.nodes=ids.join(' ');overlay.dataset.edges=path.map(s=>s.e.id).join(' ');
- const count=text(bar,'small',''),caption=text(bar,'b','');
- const summary=text(overlay,'div','');summary.className='firm-caption';
- text(summary,'small','企业联系 · 依据产品用途推断');
- text(summary,'b',upstream.map(nameOf).join('、')+' ⇢ '+nameOf(downstream));
- text(summary,'small','虚线为候选投入，采购关系待核实');
+ const inputs=path.filter(s=>s.e.t==='SUPPLIES'&&s.e.a!==downstream);
+ const output=path.find(s=>s.e.a===downstream&&s.e.t==='SUPPLIES');
+ // The two observed equipment records justify the inference, not additional hops.
+ // A single normalized clock drives both paths to the same buyer.
+ const heading=text(bar,'div','');heading.className='route-steps';
+ const count=text(heading,'b','');text(heading,'small','虚线表示候选投入 · 采购关系待核实');
+ const evidence=text(bar,'div','');evidence.className='route-flow';
+ const feeds=text(evidence,'div','');feeds.className='route-feeds';
+ for(const s of inputs){
+   const row=text(feeds,'div','');text(row,'b',nameOf(s.e.a));text(row,'small',nameOf(s.e.b)+' · '+s.e.year);
+ }
+ function lineDiagram(merge){
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+   svg.setAttribute('viewBox','0 0 72 72');svg.setAttribute('preserveAspectRatio','none');evidence.append(svg);
+   const make=(type,props)=>{
+     const el=document.createElementNS(svg.namespaceURI,type);
+     for(const [k,v] of Object.entries(props))el.setAttribute(k,v);svg.append(el);return el;
+   };
+   const ink=merge?'#995b2d':'#246951';
+   const tracks=(merge?[18,54]:[36]).map(y=>{
+     const curve=make('path',{d:'M4 '+y+' C 38 '+y+' 27 36 65 36',stroke:ink,'stroke-dasharray':merge?'4 3':'none',fill:'none','stroke-width':1.8});
+     return {curve,length:curve.getTotalLength(),dot:make('circle',{r:3.9,fill:ink})};
+   });
+   make('path',{d:'M61 31 L70 36 61 41Z',fill:ink});
+   return (fraction,on)=>{
+     for(const t of tracks){
+       const here=t.curve.getPointAtLength(fraction*t.length);
+       t.dot.setAttribute('cx',here.x);t.dot.setAttribute('cy',here.y);t.dot.setAttribute('opacity',on?1:0);
+     }
+   };
+ }
+ const convergeDots=lineDiagram(true);
+ const buyer=text(evidence,'b',nameOf(downstream));
+ const outputDots=lineDiagram(false);
+ const endCell=text(evidence,'div','');text(endCell,'b',nameOf(output.e.b));text(endCell,'small',output.e.year||'');
+ const guideLines=[...candidates,output].flatMap(s=>s.points.slice(1).flatMap((b,i)=>{
+   const a=s.points[i],n=Math.ceil(Math.hypot(a.x-b.x,a.y-b.y)/5);
+   return Array.from({length:n},(_,j)=>({x:a.x+(b.x-a.x)*j/n,y:a.y+(b.y-a.y)*j/n}));
+ }));
  const hits=new Map(panes.get('base').nodeHits.map(q=>[q.id,q]));
  let displayed=-1;
  const w=host.clientWidth,h=host.clientHeight,scale=devicePixelRatio,ctx=canvas.getContext('2d');
  canvas.width=w*scale;canvas.height=h*scale;ctx.scale(scale,scale);
- const start=performance.now(),step=2600,finish=path.length*step+2800;
+ const start=performance.now(),approach=6000,release=7300,complete=11000,finish=14400;
+ const smooth=t=>t*t*(3-2*t);
  function draw(now){
    if(!overlay.isConnected)return;
-   const ms=now-start;
+   const ms=Math.max(0,now-start);
    if(!valid()||ms>=finish){overlay.remove();return;}
-   const current=Math.min(path.length-1,Math.floor(ms/step));
-   const progress=Math.min(1,(ms-current*step)/step);
+   const converge=smooth(Math.min(1,ms/approach)),forward=smooth(Math.max(0,Math.min(1,(ms-release)/(complete-release))));
+   const phase=ms<approach?0:ms<release?1:ms<complete?2:3;
    overlay.style.opacity=String(Math.min(1,ms/360,(finish-ms)/700));
-   const shown=Math.min(path.length,Math.floor(ms/step));
-   if(shown!==displayed){
-     displayed=shown;
-     const e=path[shown]?.e,guess=e?.t==='CANDIDATE_INPUT';
-     count.textContent=e?(shown+1)+' / '+path.length+'　'+(guess?'用途推断':(e.year||'')+' 供给记录'):'候选投入';
-     caption.textContent=e?(guess?nameOf(e.a)+' ⇢ '+nameOf(e.b)+' · '+nameOf(e.up)+' 用于制备'+nameOf(e.down):relationLabel(e)):upstream.map(nameOf).join('、')+' ⇢ '+nameOf(downstream);
-     bar.classList.toggle('is-inferred',guess||!e);
+   if(phase!==displayed){
+     displayed=phase;overlay.dataset.phase=['converge','arrived','output','hold'][phase];
+     count.textContent=['01　同步汇聚','02　同时抵达','03　下游供给','完整路径'][phase];
+     buyer.classList.toggle('at-buyer',phase>=1);
+     endCell.classList.toggle('at-output',phase>=2);
+     bar.classList.toggle('is-inferred',phase<2);
    }
-   bar.style.setProperty('--progress',String((current+progress)/path.length));
-   ctx.clearRect(0,0,w,h);ctx.fillStyle='#f7f9f366';ctx.fillRect(0,0,w,h);
-   for(let i=0;i<=current;i++){
-     const stroke=path[i],points=stroke.points,fraction=i<current?1:progress;
-     const where=(points.length-1)*fraction,index=Math.min(points.length-2,Math.floor(where));
+   convergeDots(converge,phase===0);outputDots(forward,phase===2);
+   bar.style.setProperty('--progress',String(Math.min(1,ms/complete)));
+   ctx.clearRect(0,0,w,h);ctx.fillStyle='#f7f9f38a';ctx.fillRect(0,0,w,h);
+   function trace(stroke,fraction,moving){
+     const points=stroke.points,where=(points.length-1)*fraction,index=Math.min(points.length-2,Math.floor(where));
      const a=points[index],b=points[index+1],t=where-index;
      const end={x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
      const segment={...stroke,points:[...points.slice(0,index+1),end],len:stroke.len*fraction};
-     strokeRelation(ctx,segment,{color:'#fff',dash:[]},5,.92,0);
-     strokeRelation(ctx,segment,edgeKeys[stroke.e.t],2.3,1,3);
-     if(i===current){ctx.fillStyle=edgeKeys[stroke.e.t].color;ctx.beginPath();ctx.arc(end.x,end.y,3.5,0,2*Math.PI);ctx.fill();}
+     const ink=edgeKeys[stroke.e.t];
+     strokeRelation(ctx,segment,{color:'#fff',dash:[]},6,.92,0);
+     strokeRelation(ctx,segment,ink,2.5,1,3.4);
+     if(moving){
+       ctx.fillStyle=ink.color;ctx.beginPath();ctx.arc(end.x,end.y,4.2,0,2*Math.PI);ctx.fill();
+       ctx.strokeStyle='#fff';ctx.lineWidth=1.4;ctx.stroke();
+     }
    }
-   const seen=new Set(path.slice(0,current+1).flatMap(s=>[s.e.a,s.e.b]));
+   for(const s of candidates)trace(s,converge,phase===0);
+   if(phase>=2)trace(output,forward,phase===2);
+   if(phase===1){
+     const q=hits.get(downstream),wave=(ms-approach)/(release-approach);
+     if(q){ctx.save();ctx.strokeStyle='#b56e30';ctx.lineWidth=2.4;ctx.globalAlpha=1-wave;
+       ctx.beginPath();ctx.arc(q.x,q.y,q.r+3+23*wave,0,2*Math.PI);ctx.stroke();ctx.restore();}
+   }
+   const seen=new Set([...upstream,downstream]);if(phase>=2)seen.add(output.e.b);
    const labels=[];
    for(const id of seen){
      const q=hits.get(id);if(!q)continue;
-     const target=id===path[current].e.b,hot=target||id===path[current].e.a;
+     const target=phase<2?id===downstream:id===output.e.b,hot=id===downstream||phase===0||target,progress=phase<2?converge:forward;
      // Reveal the original node and icon together above the muted backdrop.
      ctx.save();ctx.beginPath();ctx.arc(q.x,q.y,q.r+1,0,2*Math.PI);ctx.clip();
      ctx.clearRect(q.x-q.r-2,q.y-q.r-2,2*q.r+4,2*q.r+4);ctx.restore();
      ctx.strokeStyle=hot?'#1b6b54':'#418b74';
      ctx.lineWidth=hot?2:1.1;ctx.beginPath();
      ctx.arc(q.x,q.y,q.r+2.5+(target?2*(1-progress):0),0,2*Math.PI);ctx.stroke();
-     if(q.kind==='Company')labels.push({id,q,hot});
+     if(q.kind==='Company'||id===output.e.b)labels.push({id,q,hot});
    }
    ctx.font='600 12px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
    for(const {id,q,hot} of labels){
      const title=nameOf(id),width=ctx.measureText(title).width+14;
-     const x=Math.min(w-width/2-4,Math.max(width/2+4,q.x));
-     const y=[-1,1,-2,2].map(sign=>q.y+sign*(q.r+19)).find(y=>y>11&&y<h-11&&
+     const dx=width/2+q.r+9,dy=q.r+18;
+     const slot=[[0,-dy],[0,dy],[-dx,0],[dx,0],[-dx,-dy],[dx,-dy],[-dx,dy],[dx,dy]]
+       .map(([a,b])=>({x:q.x+a,y:q.y+b})).find(({x,y})=>x>width/2+2&&x<w-width/2-2&&y>11&&y<h-11&&
+       !guideLines.some(v=>Math.abs(y-v.y)<13&&Math.abs(x-v.x)<width/2+3)&&
        !labels.some(o=>o.y&&Math.abs(y-o.y)<23&&Math.abs(x-o.x)<(o.width+width)/2+2)&&
-       ![...seen].some(n=>{const z=hits.get(n);return z&&Math.abs(y-z.y)<z.r+11&&Math.abs(x-z.x)<width/2+z.r;}));
-     if(y===undefined)continue;
+       ![...upstream,downstream,output.e.b].some(n=>{const z=hits.get(n);return z&&Math.abs(y-z.y)<z.r+11&&Math.abs(x-z.x)<width/2+z.r;}));
+     if(!slot)continue;const {x,y}=slot;
      Object.assign(labels.find(l=>l.id===id),{x,y,width});
      ctx.fillStyle=hot?'#174f43':'#fbfdf9';ctx.beginPath();ctx.roundRect(x-width/2,y-10,width,20,5);ctx.fill();
      ctx.fillStyle=hot?'white':'#19483d';ctx.fillText(title,x,y);
@@ -254,5 +302,107 @@ function wireAtlasUI(){
    if(demo(true)===false){fitBranch();setTimeout(()=>demo(true),250);}
  };
  setInterval(()=>demo(),350);
+}
+
+function createScenarioLens(){
+ // A separate camera over the surviving graph. No NVL pan or zoom events
+ // are forwarded to the paired views and branch edits never move the lens.
+ const panel=el('scenario-lens'),canvas=el('lens-map'),tip=el('lens-tip'),dialog=el('lens-dialog');
+ const ctx=canvas.getContext('2d'),pointers=new Map();
+ let data=null,x=0,y=0,z=1,area='all',frame=0;
+ function refresh(){
+   if(!frame)frame=requestAnimationFrame(draw);
+ }
+ function draw(){
+   frame=0;if(!data)return;
+   const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
+   if(area){
+     const ids=area==='all'?data.shown:data.targets;
+     const pts=[...ids].map(id=>data.positions.get(id)).filter(Boolean);
+     if(pts.length){
+       const xs=pts.map(pt=>pt.x),ys=pts.map(pt=>pt.y);
+       const l=Math.min(...xs),r=Math.max(...xs),t=Math.min(...ys),b=Math.max(...ys);
+       x=(l+r)/2;y=(t+b)/2;
+       z=Math.min(1.7,(w-26)/(r-l+95),(h-40)/(b-t+112));
+     }
+   }
+   drawEmblems(ctx,data,z,{x,y},w,h);
+   canvas.dataset.scale=z.toFixed(5);
+   if(dialog.open||z>.48){
+     ctx.font='600 12px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
+     const occupied=[];
+     for(const q of data.nodeHits.filter(n=>n.kind==='Stage'||n.kind==='Process'||z>.95).sort((a,b)=>Number(b.kind==='Process')-Number(a.kind==='Process'))){
+       const label=nameOf(q.id),width=ctx.measureText(label).width+10;
+       const top=q.y-(q.kind==='Process'&&clusterInfo.get(q.id)?clusterInfo.get(q.id).ry*z+12:q.r+15);
+       if(top<11||q.x<width/2||q.x+width/2>w||top>h-10)continue;
+       if(occupied.some(r=>Math.abs(r.y-top)<21&&Math.abs(r.x-q.x)<(r.width+width)/2+4))continue;
+       if(q.kind!=='Stage'&&q.kind!=='Process'&&data.nodeHits.some(m=>Math.abs(m.x-q.x)<m.r+width/2&&Math.abs(m.y-top)<m.r+10))continue;
+       occupied.push({x:q.x,y:top,width});
+       ctx.fillStyle='#fbfcf6ec';ctx.fillRect(q.x-width/2,top-10,width,20);
+       ctx.fillStyle='#1d5143';ctx.fillText(label,q.x,top);
+     }
+   }
+ }
+ function fit(mode){
+   area=mode;tip.hidden=true;
+   el('lens-fit').setAttribute('aria-pressed',String(mode==='all'));
+   el('lens-target').setAttribute('aria-pressed',String(mode==='targets'));refresh();
+ }
+ function zoom(factor,px=0,py=0){
+   const next=Math.min(6,Math.max(.028,z*factor));x+=px*(1/z-1/next);y+=py*(1/z-1/next);z=next;fit(null);
+ }
+ function gesture(){
+   const [a,b]=pointers.values();
+   return b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)}:{...a,d:0};
+ }
+ canvas.addEventListener('wheel',e=>{
+   e.preventDefault();zoom(Math.exp(-Math.max(-2,Math.min(2,e.deltaY*.002))),e.offsetX-canvas.clientWidth/2,e.offsetY-canvas.clientHeight/2);
+ },{passive:false});
+ canvas.onpointerdown=e=>{
+   if(e.button!==0)return;
+   canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY});tip.hidden=true;
+ };
+ canvas.onpointermove=e=>{
+   if(!pointers.has(e.pointerId)){
+     const q=data?.nodeHits?.findLast(n=>Math.hypot(n.x-e.offsetX,n.y-e.offsetY)<=n.r+3);
+     tip.hidden=!q;
+     if(q){tip.textContent=nameOf(q.id);tip.style.left=Math.max(2,Math.min(e.offsetX+8,canvas.clientWidth-tip.offsetWidth-2))+'px';tip.style.top=Math.max(2,e.offsetY-30)+'px';}
+     return;
+   }
+   const prev=gesture();pointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY});const next=gesture();
+   x-=(next.x-prev.x)/z;y-=(next.y-prev.y)/z;
+   zoom(prev.d&&next.d?next.d/prev.d:1,next.x-canvas.clientWidth/2,next.y-canvas.clientHeight/2);
+ };
+ canvas.onlostpointercapture=canvas.onpointercancel=canvas.onpointerup=e=>pointers.delete(e.pointerId);
+ canvas.onpointerleave=()=>{tip.hidden=true;};
+ canvas.onkeydown=e=>{
+   if(e.key==='+'||e.key==='=')zoom(1.3);
+   else if(e.key==='-')zoom(1/1.3);
+   else if(e.key==='0')fit('all');
+   else if(e.key.startsWith('Arrow')){
+     e.preventDefault();x+=({ArrowRight:50,ArrowLeft:-50}[e.key]||0)/z;y+=({ArrowDown:50,ArrowUp:-50}[e.key]||0)/z;fit(null);
+   }
+ };
+ el('lens-fit').onclick=()=>fit('all');el('lens-target').onclick=()=>fit('targets');
+ el('lens-out').onclick=()=>zoom(1/1.35);el('lens-in').onclick=()=>zoom(1.35);
+ const expand=el('lens-expand');
+ expand.onclick=()=>{
+   if(dialog.open){dialog.close();return;}
+   dialog.append(panel);expand.textContent='退出全屏';dialog.showModal();fit('all');canvas.focus();
+ };
+ dialog.onclose=()=>{
+   el('lens-home').append(panel);expand.textContent='全屏查看';fit('all');expand.focus({preventScroll:true});
+ };
+ new ResizeObserver(refresh).observe(canvas);
+ return {
+   clear(){data=null;tip.hidden=true;pointers.clear();if(dialog.open)dialog.close();},
+   show(p){
+     const targets=new Set(active.hits.flatMap(e=>[e.a,e.b]).filter(id=>p.ids.has(id)));
+     data={id:'sim',independent:true,positions:new Map([...coords].map(([k,v])=>[k,{...v}])),
+       ns:p.ns,es:p.es,shown:p.ids,shownEdges:new Set(p.edgeMap.keys()),changed:p.changed,lanes:p.lanes,targets,waterTime:null};
+     el('lens-target').disabled=!targets.size;
+     fit('all');
+   }
+ };
 }
 

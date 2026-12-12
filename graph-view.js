@@ -165,84 +165,6 @@ function scopeFor(pane,selector){
  }
  return {ids,edges};
 }
-// A branch opens one real relationship type at a time. Paginate the union so
-// baseline and scenario keep the same slots even when a supplier exits.
-const branchGroups={
- Stage:[['IN_STAGE','所属工序']],Process:[['USED_IN','投入产品']],
- Product:[['IS_TYPE_OF','产品细类'],['SUPPLIES','直接供应商']],Company:[['SUPPLIES','供应产品']]
-};
-const branchPageSize=8;
-function branchCoverage(p,id){
- const products=new Set(),firms=new Set(),queue=[id],seen=new Set(queue);
- for(let i=0;i<queue.length;i++){
-   for(const e of p.into.get(queue[i])||[]){
-     if(e.t==='SUPPLIES'){firms.add(e.a);continue;}
-     if(!pathTypes.has(e.t)||seen.has(e.a))continue;
-     seen.add(e.a);queue.push(e.a);
-     if(byId.get(e.a)?.kind==='Product')products.add(e.a);
-   }
- }
- return {products:products.size,firms:firms.size};
-}
-function prepareTiers(){
- for(const p of panes.values())p.tier=null;
- if(!focus?.isolated||focus.kind!=='node')return;
- const root=focus.id,kind=byId.get(root).kind;
- if(focus.full||kind==='Company'&&scopeFor(panes.get(focus.side),focus).ids.size<=26)return;
- const groups=branchGroups[kind].map(([type,title])=>{
-   const records=new Map(),ids=new Set();
-   for(const p of panes.values()){
-     const index=kind==='Company'?p.out:p.into;
-     const edges=(index.get(root)||[]).filter(e=>e.t===type);records.set(p.id,edges);
-     for(const e of edges)ids.add(kind==='Company'?e.b:e.a);
-   }
-   return {type,title,records,ids:[...ids].sort((a,b)=>nameOf(a).localeCompare(nameOf(b),'zh-CN'))};
- }).filter(g=>g.ids.length);
- if(!groups.length)return;
- const group=groups.find(g=>g.type===focus.group)||groups[0];
- const pages=Math.ceil(group.ids.length/branchPageSize),page=Math.min(focus.page||0,pages-1);
- const slots=group.ids.slice(page*branchPageSize,(page+1)*branchPageSize);
- for(const p of panes.values()){
-   const edges=group.records.get(p.id).filter(e=>slots.includes(kind==='Company'?e.b:e.a));
-   const ids=new Set(edges.flatMap(e=>[e.a,e.b]));if(p.ids.has(root))ids.add(root);
-   const captions=new Map();
-   for(const id of ids){
-     if(id===root){captions.set(id,kinds[kind]);continue;}
-     if(byId.get(id).kind==='Company'){
-       const records=edges.filter(e=>e.a===id);const e=records[0],share=e.available??e.pct;
-       captions.set(id,records.length===1?[e.year,share==null?'':share+'%'].filter(Boolean).join(' · ')||'供给记录':records.length+' 条供给记录');
-     }else{
-       const c=branchCoverage(p,id);
-       captions.set(id,(c.products?c.products+' 类产品 · ':'')+c.firms+' 家企业');
-     }
-   }
-   p.tier={root,slots,ids,edges:new Set(edges.map(e=>e.id)),groups,group,page,pages,captions};
- }
-}
-function tierLayout(){
- const [p]=panes.values(),{root,slots}=p.tier;
- const narrow=Math.min(...[...panes.keys()].map(id=>el(id).clientWidth))<570;
- const targets=[{id:root,x:narrow?-98:0,y:0}];
- slots.forEach((id,i)=>{
-   const angle=2*Math.PI*i/slots.length-Math.PI/2;
-   const x=narrow?42:slots.length===1?235:282*Math.cos(angle);
-   const y=narrow?(i-(slots.length-1)/2)*65:slots.length===1?0:165*Math.sin(angle);
-   targets.push({id,x,y});
- });
- const original=new Map(targets.map(t=>[t.id,{...coords.get(t.id)}]));
- branchLayout={original,spine:new Set(),tier:true,narrow};writePositions(targets);fitBranch();
-}
-function fitTier(){
- const [p]=panes.values(),{root,slots}=p.tier;
- const points=[root,...slots].map(id=>coords.get(id)),xs=points.map(q=>q.x),ys=points.map(q=>q.y);
- const lowX=Math.min(...xs),hiX=Math.max(...xs),lowY=Math.min(...ys),hiY=Math.max(...ys);
- const w=Math.min(...[...panes.keys()].map(id=>el(id).clientWidth)),h=Math.min(...[...panes.keys()].map(id=>el(id).clientHeight));
- const narrow=branchLayout.narrow;
- const left=narrow?54:99,right=narrow?140:99,top=43,bottom=narrow?43:71;
- const z=Math.max(.12,Math.min(1.45,(w-left-right)/Math.max(1,hiX-lowX),(h-top-bottom)/Math.max(1,hiY-lowY)));
- const cx=(hiX+lowX)/2+(right-left)/(2*z),cy=(hiY+lowY)/2+(bottom-top)/(2*z);
- panes.forEach(p=>p.graph.setZoomAndPan(z*devicePixelRatio,cx,cy));
-}
 function nodeStyle(n,muted=false){
  return {id:n.id,color:muted?'#e4eae1':n.kind==='Company'?(geography[n.hq]?.[1]||'#89988a'):({Stage:'#244b40',Process:'#5a786a',Product:'#b4c5ab'})[n.kind],
    icon:muted?'':glyphs[n.kind],size:muted?typeSize[n.kind]*.78:typeSize[n.kind],caption:'',selected:!muted&&focus?.id===n.id};
@@ -251,7 +173,7 @@ function edgeStyle(e){return {id:e.id,from:e.a,to:e.b,type:e.t,width:1.5,color:'
 function paintFocus(p){
  const scope=scopeFor(p,focus);p.scope=scope;
  const hide=focus?.isolated&&scope;
- const visible=p.tier||scope;
+ const visible=scope;
  const nn=p.ns.filter(n=>!hide||visible.ids.has(n.id)),rr=p.es.filter(e=>!hide||visible.edges.has(e.id));
  const next=new Set(nn.map(n=>n.id)),edgeIds=new Set(rr.map(e=>e.id));
  const lost=[...p.shown].filter(id=>!next.has(id)),lostEdges=[...p.shownEdges].filter(id=>!edgeIds.has(id));
@@ -264,16 +186,15 @@ function paintFocus(p){
  const count=el(p.id==='base'?'basecount':'simcount');
  const scopeName=focus?.kind==='node'?'供给分支':'当前选择';
  count.textContent=(scope?scopeName+(hide?' · ':' · 突出显示 '):'')+(scope?scope.ids.size:p.ns.length)+' 个节点 · '+(scope?scope.edges.size:p.es.length)+' 条关系';
- if(p.tier)count.textContent='分支共 '+scope.ids.size+' 个节点 · '+scope.edges.size+' 条关系　/　本层 '+next.size+' 个节点 · '+edgeIds.size+' 条关系';
 }
 function choose(selector,remember=true){
- stopSpring();
+ closeMetricView();stopSpring();
  if(remember)rememberView(selector);
- restoreLayout();focus=selector;prepareTiers();panes.forEach(paintFocus);el('overview').disabled=!focus;
- if(focus?.isolated){if([...panes.values()][0]?.tier)tierLayout();else layOutBranch();}
+ restoreLayout();focus=selector;panes.forEach(paintFocus);el('overview').disabled=!focus;
+ if(focus?.isolated)layOutBranch();
 }
 function fitBranch(){
- if(branchLayout?.tier){fitTier();return;}
+
  const ids=new Set();for(const p of panes.values())for(const id of p.scope?.ids||p.shown)ids.add(id);
  if(ids.size)frameIds([...ids]);
 }
@@ -284,6 +205,7 @@ function clearFocus(reframe=true){
  clearViewHistory();choose(null,false);selection=null;showOverview();if(reframe)fitBranch();
 }
 function showOverview(){
+ closeMetricView();
  const d=el('detail');delete d.dataset.selected;d.replaceChildren();
  text(d,'h2','沿生产阶段探索');
  const stageList=text(d,'div','');stageList.className='stage-nav';
@@ -337,12 +259,12 @@ const processIcons=new Map(Object.entries({
  N78:'M3 17h4l3-11 4 13 3-8h4'
 }).map(([id,path])=>[id,new Path2D(path)]));
 function emblemRadius(p,id,zoom){
- if(branchLayout?.sector){
+ if(!p.independent&&branchLayout?.sector){
    const radius={Stage:37,Process:24,Product:13,Company:10}[byId.get(id).kind];
    return Math.max(2,Math.min(32,radius*zoom));
  }
- const max=p.tier?(id===p.tier.root?32:21):48;
- return Math.max(2.8,Math.min(max,typeSize[byId.get(id).kind]*zoom));
+ const max=48;
+ return Math.max(p.independent?1.35:2.8,Math.min(max,typeSize[byId.get(id).kind]*zoom));
 }
 function lineMarker(ctx,head,x,y,angle,size){
  ctx.save();ctx.translate(x,y);ctx.rotate(angle);ctx.scale(size,size);ctx.lineWidth=.9;ctx.setLineDash([]);ctx.beginPath();
@@ -376,9 +298,9 @@ function buildStrokes(p,at,z){
    const lane=p.lanes.get(e.id)||0,bend=lane*Math.min(len*.24,20);
    const ra=emblemRadius(p,e.a,z),rb=emblemRadius(p,e.b,z);
    const t0=Math.min(.47,ra/len),t1=1-Math.min(.47,rb/len);
-   const sectors=branchLayout?.sector;
+   const sectors=!p.independent&&branchLayout?.sector;
    const primary=sectors&&(branchLayout.parent.get(e.a)===e.b||branchLayout.parent.get(e.b)===e.a);
-   const curved=focus?.isolated&&branchLayout&&!p.tier&&!sectors&&p.scope?.ids.size<75;
+   const curved=!p.independent&&focus?.isolated&&branchLayout&&!sectors&&p.scope?.ids.size<75;
    const skip=curved&&!branchLayout.spine.has(e.a+'|'+e.b)&&Math.abs(branchLayout.vertical?dy:dx)> (branchLayout.vertical?190:290)*z;
    const pt=t=>{
      if(sectors){
@@ -428,7 +350,7 @@ function pickInk(p,evt){
    const dx=Math.abs(x-n.x),dy=Math.abs(y-n.y),radius=n.r+1.5;
    return n.kind==='Product'?dx+dy<=radius:Math.hypot(dx,dy)<=radius;
  });
- const emphasis=p.scope||p.changed.size;
+ const emphasis=p.scope;
  if(glyph&&(!emphasis||p.frontNodes?.has(glyph.id)))return {node:glyph.id};
  let closest=null,best=5;
  for(const s of p.strokes||[]){
@@ -454,18 +376,18 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
  const projected=new Map();
  const at=id=>{
    if(!projected.has(id)){
-     const q=waterPoint(coords.get(id),p.waterTime,zoom);
+     const q=waterPoint((p.positions||coords).get(id),p.waterTime,zoom);
      projected.set(id,{x:(q.x-pan.x)*zoom+w/2,y:(q.y-pan.y)*zoom+h/2});
    }
    return projected.get(id);
  };
  const strokes=buildStrokes(p,at,zoom),foreground=strokes.filter(s=>s.lit);
- const emphasis=!!p.scope||isShockLayer(p);
- const preview=focus?.kind==='node'&&!focus.isolated;
- const retainContext=preview||isShockLayer(p)&&!active.rule.exit&&!p.scope;
+ const emphasis=!!p.scope;
+ const preview=!p.independent&&focus?.kind==='node'&&!focus.isolated;
+ const retainContext=preview;
  const limited=e=>isShockLayer(p)&&active.changed.has(e.id)&&active.rule.rate<100;
  const reducedStyle={...edgeKeys.SUPPLIES,color:'#b55126',dash:[5,3]};
- const frontNodes=p.scope?.ids||new Set([...(active?.hits||[]).flatMap(e=>[e.a,e.b]),...foreground.flatMap(s=>[s.e.a,s.e.b])].filter(id=>p.shown.has(id)));
+ const frontNodes=p.scope?.ids||p.shown;
  p.frontNodes=frontNodes;p.strokes=strokes;p.nodeHits=[];
  const width=s=>s.e.t==='SUPPLIES'?.85+(s.e.available??s.e.pct??0)*.019:1.25;
  // NVL handles the camera and interaction. Keep every visible glyph on one moving layer.
@@ -480,7 +402,7 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    const overviewAlpha=derived ? .08 : s.len>105 ? .12 : .28;
    strokeRelation(ctx,s,style,emphasis?.7:Math.min(1.25,width(s)),emphasis?.16:zoom>.8?.48:overviewAlpha,emphasis?0:zoom>.65?2:0);
  }
- if(emphasis){
+ if(emphasis||foreground.length){
    ctx.fillStyle='#c0cfc5';
    for(const n of p.ns)if(!retainContext&&p.shown.has(n.id)&&!frontNodes.has(n.id)){
      const {x,y}=at(n.id),r=Math.min(4.5,Math.max(1.4,typeSize[n.kind]*zoom*.40));
@@ -491,7 +413,7 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    for(const s of foreground){
      if(limited(s.e)){
        const fraction=1-active.rule.rate/100;
-       strokeRelation(ctx,s,reducedStyle,1+width(s)*fraction,dense?.6:1,dense?1.75:3);
+       strokeRelation(ctx,s,reducedStyle,Math.min(2.5,.95+width(s)*fraction),dense?.48:.92,dense?1.55:2.7);
        continue;
      }
      if(branchLayout?.sector){
@@ -509,21 +431,7 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
        strokeRelation(ctx,s,limited(s.e)?reducedStyle:edgeKeys[s.e.t],2.25,1,3.1);
    }
  }
- if(isShockLayer(p)&&!p.scope&&!active.rule.exit&&active.rule.rate===100){
-   ctx.save();ctx.strokeStyle='#b45430';ctx.lineWidth=1.65;
-   const firms=new Set(active.hits.map(e=>e.a));
-   for(const id of firms){
-     const {x,y}=at(id),r=emblemRadius(p,id,zoom)+2;
-     ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.stroke();
-   }
-   ctx.restore();
- }
- if(p.id==='sim'&&!p.scope&&active?.removed.size){
-   ctx.save();ctx.strokeStyle='#8b9991';ctx.fillStyle='#f5f6f1';ctx.setLineDash([3,3]);
-   for(const id of active.removed){const {x,y}=at(id),r=Math.max(5,Math.min(25,typeSize.Company*zoom));ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fill();ctx.stroke();}
-   ctx.restore();
- }
- const selected=byId.get(focus?.peek||focus?.id);
+ const selected=!p.independent&&byId.get(focus?.peek||focus?.id);
  const nodeOrder=selected?[...p.ns.filter(n=>n.id!==selected.id).sort((a,b)=>Number(frontNodes.has(a.id))-Number(frontNodes.has(b.id))),selected]:p.ns;
  for(const n of nodeOrder){
    if(!p.shown.has(n.id)||!retainContext&&emphasis&&!frontNodes.has(n.id))continue;
@@ -535,94 +443,45 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
      for(let i=0;i<sides;i++){const a=2*Math.PI*i/sides-Math.PI/2;const xx=r*Math.cos(a),yy=r*Math.sin(a);if(i)ctx.lineTo(xx,yy);else ctx.moveTo(xx,yy);}ctx.closePath();
    }else ctx.arc(0,0,r,0,Math.PI*2);
    ctx.fillStyle=n.kind==='Company'?(geography[n.hq]?.[1]||'#879781'):n.kind==='Product'?'#e6edda':n.kind==='Process'?'#507461':'#1e453b';
-   const lost=isShockLayer(p)&&!p.scope&&active.lostProducts.has(n.id);
-   const processLeaf=p.tier&&n.kind==='Process'&&n.id!==p.tier.root;
-   if(processLeaf)ctx.fillStyle='#e6efe6';
-   if(lost)ctx.fillStyle='#ffded0';
-   ctx.fill();ctx.lineWidth=lost?2.4:r>9?1.6:.85;ctx.strokeStyle=lost?'#aa452c':processLeaf?'#7eaa91':n.kind==='Product'?'#6d866a':'#fff';ctx.stroke();
+   ctx.fill();ctx.lineWidth=r>9?1.6:r<2?.4:.85;ctx.strokeStyle=n.kind==='Product'?'#6d866a':'#fff';ctx.stroke();
    if(n.id===selected?.id){ctx.beginPath();ctx.arc(0,0,r+3,0,Math.PI*2);ctx.strokeStyle='#1d644c';ctx.lineWidth=2;ctx.stroke();}
-   if(r>=3.8){const s=r*1.4/24;ctx.scale(s,s);ctx.translate(-12,-12);ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=r<8?3:1.8;ctx.strokeStyle=n.kind==='Product'||processLeaf?'#41624d':'#fff';ctx.stroke(processIcons.get(n.id)||penPaths[n.kind]);}
+   if(r>=3.8){const s=r*1.4/24;ctx.scale(s,s);ctx.translate(-12,-12);ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=r<8?3:1.8;ctx.strokeStyle=n.kind==='Product'?'#41624d':'#fff';ctx.stroke(processIcons.get(n.id)||penPaths[n.kind]);}
    ctx.restore();
  }
 }
 function labelLayer(id,p){
  const host=el(id),layer=document.createElement('div');layer.className='graph-labels';host.append(layer);
- const toolsBar=document.createElement('div');toolsBar.className='branch-toolbar';toolsBar.setAttribute('aria-label','分层浏览');host.before(toolsBar);
  let legend=host.parentElement.querySelector('.relation-key');if(!legend){legend=text(host.parentElement,'div','');legend.className='relation-key';legend.setAttribute('aria-label','连线图例');}
  const emblems=document.createElement('canvas');emblems.className='emblems';host.insertBefore(emblems,layer);const ctx=emblems.getContext('2d');
  const tip=text(host,'div','');tip.className='hover-tip';tip.hidden=true;
  let marks=[],previous='',pointerFrame=0;
  function refresh(){
    layer.replaceChildren();marks=[];previous='';
-   host.classList.toggle('tier-map',!!p.tier);
-   host.classList.toggle('sector-map',!!(focus?.isolated&&!p.tier&&focus.kind==='node'&&(p.scope?.ids.size>=30)));
+   host.classList.toggle('sector-map',!!(focus?.isolated&&focus.kind==='node'&&(p.scope?.ids.size>=30)));
    p.hovered=null;
-   toolsBar.replaceChildren();toolsBar.hidden=!p.tier;
-   const sc=p.scope,subjects=new Set();
-   const comparing=!sc&&isShockLayer(p);
-   const preview=focus?.kind==='node'&&!focus?.isolated;
-   if(comparing)for(const e of active.hits){subjects.add(e.a);subjects.add(e.b);}
-   if(comparing&&id==='sim'&&active.rule.exit&&active.removed.size===1){
-     for(const e of p.es)if(active.survivingEdges.has(e.id))subjects.add(e.a);
-   }
+   const sc=p.scope,preview=focus?.kind==='node'&&!focus.isolated;
    const mark=(cls,title,props)=>{
      const tag=text(layer,props.jump?'button':'span',title);tag.className=cls;
      if(props.jump){tag.type='button';tag.dataset.node=props.jump;tag.title='拖动移动簇，点一次看周边，再点看'+title+'分支';tag.onmousedown=tag.onpointerdown=e=>e.stopPropagation();tag.onclick=e=>{e.stopPropagation();tapNode(props.jump,id);};}
      marks.push({tag,...props});
    };
    if(focus?.isolated&&sc&&!sc.ids.size){const note=text(layer,'p','此情景中没有保留所选分支的节点。');note.className='empty-graph';}
-   if(comparing&&id==='sim'&&active.removed.size<=4){
-     for(const firm of active.removed)mark('graph-label exit-ghost',nameOf(firm)+' · 已退出',{id:firm,nodeSize:15,dy:12,priority:0});
-   }
    for(const [key,g] of clusterInfo){
-     if(sc&&!preview||comparing&&active.rule.exit)continue;
+     if(sc&&!preview)continue;
      mark('graph-label cluster-title',key==='unplaced'?'工序待归属':nameOf(key),{anchor:p.ids.has(key)?key:null,pt:g.point,offset:-g.ry-13,priority:2,jump:p.ids.has(key)?key:null});
    }
-   if(p.tier){
-     const tier=p.tier,change=(group,page)=>selectNode(tier.root,focus.side,true,{group,page});
-     for(const g of tier.groups){
-       const label=g.title+' '+new Set(g.records.get(id).map(e=>e.a===tier.root?e.b:e.a)).size;
-       if(tier.groups.length===1)text(toolsBar,'strong',label);
-       else action(toolsBar,label,()=>change(g.type,0)).setAttribute('aria-pressed',String(g===tier.group));
-     }
-     if(tier.pages>1){
-       const pager=text(toolsBar,'span','');pager.className='tier-pager';
-       action(pager,'上一页',()=>change(tier.group.type,tier.page-1)).disabled=tier.page===0;
-       text(pager,'small',(tier.page+1)+' / '+tier.pages);
-       action(pager,'下一页',()=>change(tier.group.type,tier.page+1)).disabled=tier.page===tier.pages-1;
-     }
-     for(const [node,caption] of tier.captions){
-       const root=node===tier.root;
-       const tag=root?text(layer,'span',''):action(layer,'',()=>tapNode(node,id));
-       tag.className='tier-caption'+(root?' tier-root':'');tag.dataset.node=node;
-       tag.title=nameOf(node)+' · '+caption;
-       text(tag,'strong',nameOf(node));text(tag,'small',caption);
-       if(!root){
-         const capture=e=>{e.stopPropagation();p.ignoreClickUntil=performance.now()+450;};
-         for(const type of ['pointerdown','mousedown','pointerup','mouseup','dblclick'])tag.addEventListener(type,capture);
-         tag.onclick=e=>{capture(e);tapNode(node,id);};
-       }
-       marks.push({id:node,tag,tier:true,root});
-     }
-   }
-   for(const n of p.tier?[]:p.ns){
-     if(!p.shown.has(n.id)||sc&&!sc.ids.has(n.id)&&!(preview&&n.kind==='Stage')||comparing&&!subjects.has(n.id)&&(active.rule.exit||n.kind!=='Stage'))continue;
-     const stage=n.kind==='Stage',process=n.kind==='Process',subject=n.id===(focus?.peek||focus?.id)||subjects.size<=4&&subjects.has(n.id);
+   for(const n of p.ns){
+     if(!p.shown.has(n.id)||sc&&!sc.ids.has(n.id)&&!(preview&&n.kind==='Stage'))continue;
+     const stage=n.kind==='Stage',process=n.kind==='Process',subject=n.id===(focus?.peek||focus?.id);
      const denseArea=sc&&sc.ids.size>24&&['Process','Stage'].includes(byId.get(focus?.id)?.kind);
      if((!sc||preview)&&process)continue;
-     const loss=comparing&&active.lostProducts.has(n.id);
-     mark('graph-label '+(loss?'market-loss':stage?'stage-title':process?'cluster-title':subject?'active-name':''),nameOf(n.id)+(loss?' · 列名供给归零':''),{
-       id:n.id,jump:stage&&(!sc||preview)?n.id:null,nodeSize:stage&&(!sc||preview)?-typeSize[n.kind]:typeSize[n.kind],dy:stage&&(!sc||preview)?-8:8,priority:loss||subject?0:stage?1:process?2:sc||comparing?4:7,min:denseArea&&!stage&&!process?.85:sc||subject||stage||comparing?0:.85});
+     mark('graph-label '+(stage?'stage-title':process?'cluster-title':subject?'active-name':''),nameOf(n.id),{
+       id:n.id,jump:stage&&(!sc||preview)?n.id:null,nodeSize:stage&&(!sc||preview)?-typeSize[n.kind]:typeSize[n.kind],dy:stage&&(!sc||preview)?-8:8,priority:subject?0:stage?1:process?2:sc?4:7,min:denseArea&&!stage&&!process?.85:sc||subject||stage?0:.85});
    }
-   const visible=p.es.filter(e=>p.shownEdges.has(e.id)&&(sc?sc.edges.has(e.id):!comparing||p.changed.has(e.id)&&active.rule.exit));
-   relationLegend(legend,new Set(visible.map(e=>e.t)));legend.hidden=!visible.length;
-   if(isShockLayer(p)){
-     legend.hidden=false;
-     if(active.rule.exit)text(legend,'span','◌  已退出').className='exit-key';
-     else if(active.rule.rate===100)text(legend,'span','○  涉及断供的企业').className='loss-key';
-     else text(legend,'span','限供后保留 '+Number((100-active.rule.rate).toFixed(1))+'%').className='cut-key';
-     if(active.lostProducts.size)text(legend,'span','◇  当期失去全部列名供应商').className='loss-key';
-   }
+   const visible=p.es.filter(e=>p.shownEdges.has(e.id)&&(!sc||sc.edges.has(e.id)));
+   relationLegend(legend,new Set(visible.filter(e=>!p.changed.has(e.id)).map(e=>e.t)));
+   legend.hidden=!visible.length;
+   if(visible.some(e=>p.changed.has(e.id)))text(legend,'span','限供后保留 '+Number((100-active.rule.rate).toFixed(1))+'%').className='cut-key';
    const inspected=focus?.kind==='edge'?p.edgeMap.get(focus.id):!sc&&active?.hits.length===1?p.edgeMap.get(active.hits[0].id):null;
    if(inspected){
      const value=inspected.available??inspected.pct;
@@ -645,16 +504,6 @@ function labelLayer(id,p){
      for(const m of marks){
        let q=m.anchor?coords.get(m.anchor):m.pt||coords.get(m.id);if(m.to){const b=coords.get(m.to);q={x:(q.x+b.x)/2,y:(q.y+b.y)/2};}
        q=waterPoint(q,p.waterTime,z);
-       if(m.tier){
-         const px=(q.x-pan.x)*z+w/2,py=(q.y-pan.y)*z+h/2;
-         const radius=emblemRadius(p,m.id,z);
-         const side=branchLayout?.narrow&&!m.root;
-         m.tag.classList.toggle('tier-side',!!side);
-         m.tag.hidden=px<0||px>w||py<0||py>h;
-         m.tag.style.left=(side?px+radius+7:px)+'px';
-         m.tag.style.top=(side?py:py+radius+4)+'px';
-         continue;
-       }
        let x=(q.x-pan.x)*z+w/2;
        const pad=Math.min(48,(m.nodeSize||0)*z);
        let y=(q.y-pan.y+(m.offset||0))*z+h/2+(m.dy||0)+pad;
@@ -695,12 +544,9 @@ function labelLayer(id,p){
      if(Math.abs(aspect-branchLayout.aspect)>.12){restoreLayout();layOutBranch();}else fitBranch();
      return;
    }
-   if(!p.tier||!branchLayout?.tier||p.id!=='base')return;
-   const narrow=Math.min(...[...panes.keys()].map(key=>el(key).clientWidth))<570;
-   if(narrow!==branchLayout.narrow){restoreLayout();tierLayout();}else fitTier();
  });
  resize.observe(host);
- p.stopLabels=()=>{resize.disconnect();toolsBar.remove();host.classList.remove('tier-map');cancelAnimationFrame(pointerFrame);host.onpointermove=null;host.onpointerleave=null;};p.refreshLabels=refresh;refresh();draw();
+ p.stopLabels=()=>{resize.disconnect();cancelAnimationFrame(pointerFrame);host.onpointermove=null;host.onpointerleave=null;};p.refreshLabels=refresh;refresh();draw();
 }
 function writePositions(list,skip){
  if(!list.length)return;for(const v of list)coords.set(v.id,{x:v.x,y:v.y});
@@ -718,7 +564,7 @@ function beginDrag(p,id){
  const start=coords.get(id),kind=byId.get(id).kind,sector=branchLayout?.sector;
  const groupOf=n=>sector?.get(n)??layoutGroup.get(n);
  const isRoot=focus?.isolated&&focus.id===id;
- const whole=isRoot&&(kind==='Stage'||kind==='Process'||p.tier);
+ const whole=isRoot&&(kind==='Stage'||kind==='Process');
  const isHub=kind==='Process'||kind==='Stage'||(sector?.get(id)===id);
  const siblings=[...p.shown].filter(n=>groupOf(n)===groupOf(id));
  const anchor=!isHub&&groupOf(id)!==id&&p.shown.has(groupOf(id))?coords.get(groupOf(id)):null;
@@ -794,7 +640,6 @@ function renderPane(id,ns,es,changed=new Set()){
  zoom.updateCallback('onZoomAndPan',(level,x,y)=>{for(const other of panes.values())if(other!==p)other.graph.setZoomAndPan(level,x,y);});
  p.handlers=[click,pan,zoom];
  function pick(evt){
-   if(evt.target?.closest?.('.tier-caption'))return;
    if(performance.now()<=p.ignoreClickUntil)return;
    const hit=pickInk(p,evt);
    if(hit?.edge)selectEdge(hit.edge,id);else if(hit?.node)tapNode(hit.node,id);else if(focus)backView();
@@ -842,7 +687,6 @@ function stageEvidence(id,p,detail){
  const processes=isStage?processEdges.map(e=>e.a):[id];
  const scope=scopeFor(p,{kind:'node',id}),companies=[...scope.ids].filter(v=>byId.get(v)?.kind==='Company').length;
  text(detail,'p',(isStage?'阶段覆盖图 · '+processes.length+' 道工序':'工序投入图')+' · '+companies+' 家已列名供应企业');
- if(p.tier&&!focus?.peek)text(detail,'p',isStage?'点工序查看投入产品。各工序的企业数分别去重，一家企业可以出现在多道工序。':'点产品查看下属细类及直接供应商。').className='muted';
  // Prefer the documented EUV example when present, then choose a path from surviving edges.
  const ordered=[...processes].sort((a,b)=>Number(b==='N25')-Number(a==='N25')||a.localeCompare(b));
  for(const process of ordered){
@@ -873,27 +717,27 @@ function stageEvidence(id,p,detail){
 function tapNode(id,side){
  const same=focus?.kind==='node'&&focus.id===id&&focus.side===side&&!focus.peek;
  if(same&&focus.isolated)return;
- if(same||focus?.peek===id&&focus.peekSide===side){selectNode(id,side,true,{full:!panes.get(side)?.tier});return;}
+ if(same||focus?.peek===id&&focus.peekSide===side){selectNode(id,side,true);return;}
  // A first click within an isolated view keeps its layout, edited positions and camera.
  selectNode(id,side,false,{inPlace:!!focus?.isolated});
 }
 function selectNode(id,side='base',isolated=false,options={}){
  const p=panes.get(side);if(!p?.ids.has(id))return;
- const full=options.full??(isolated&&!p.tier&&!options.group);
+ closeMetricView();
  selection=id;
  if(options.inPlace){
    const next={...focus,peek:id,peekSide:side};
    rememberView(next);focus=next;panes.forEach(pane=>pane.refreshLabels());
- }else choose({kind:'node',id,side,isolated,...options,full});
+ }else choose({kind:'node',id,side,isolated,...options});
  const n=byId.get(id),d=el('detail');d.dataset.selected='true';d.replaceChildren();
  const back=text(d,'a','↑ 回到图谱');back.className='jump-network';back.href='#panes';
  text(d,'div',(side==='sim'?'政策情景':'基准网络')+' / '+kinds[n.kind]+'  '+id).className='eyebrow';text(d,'h2',nameOf(id));
  if(n.hq)text(d,'p','总部地域 · '+(geography[n.hq]?.[0]||n.hq));const toolsBox=text(d,'div','');toolsBox.className='tools';
  const edges=[...p.out.get(id)||[],...p.into.get(id)||[]];
  const scope=scopeFor(p,{kind:'node',id});
- action(toolsBox,isolated?'还原周边':'仅看此分支',()=>{selectNode(id,side,!isolated,{full:!isolated});if(isolated)fitBranch();});
+ action(toolsBox,isolated?'还原周边':'仅看此分支',()=>{selectNode(id,side,!isolated);if(isolated)fitBranch();});
  action(toolsBox,'返回全图',()=>clearFocus());
- if(isolated&&(p.tier||n.kind!=='Company'||p.scope.ids.size>26))action(toolsBox,p.tier?'展开全部关系':'按层浏览',()=>selectNode(id,side,true,{full:!!p.tier}));
+ const charts=action(toolsBox,'指标对比',()=>toggleMetricView(id,side));charts.dataset.metrics=id;charts.setAttribute('aria-pressed','false');
  if(n.kind==='Company')action(toolsBox,'模拟企业退出',()=>{configurePolicy('exit',id);el('policy').requestSubmit();});
  const scopeHint={
    Stage:'逐级回溯所属工序、投入产品和供应企业。',
@@ -931,7 +775,7 @@ function selectNode(id,side='base',isolated=false,options={}){
  const m=seed.meta[id];if(m?.aliases?.length)text(d,'p','别名 · '+m.aliases.join('、')).className='muted';
  if(m?.description){const info=text(d,'details','');text(info,'summary','产品定义与数据年份');text(info,'p',[m.year,m.description].filter(Boolean).join(' · '));}
  if(isolated)fitBranch();
- if(isolated&&(p.tier||branchLayout?.sector)&&matchMedia('(max-width:690px)').matches){
+ if(isolated&&branchLayout?.sector&&matchMedia('(max-width:690px)').matches){
    const board=el(side).closest('article'),bounds=board.getBoundingClientRect();
    if(bounds.top<0||bounds.bottom>innerHeight)board.scrollIntoView({block:'start'});
  }
