@@ -61,7 +61,7 @@ function prepare(ns,es){
  }
  reset();preview();
 }
-function inspectEdge(e){if(!e)return;const d=el('detail');d.replaceChildren();text(d,'strong',relations[e.t]);text(d,'p',nameOf(e.a)+' → '+nameOf(e.b));
+function inspectEdge(e){if(!e)return;const d=el('detail');d.replaceChildren();text(d,'strong',relations[e.t]);text(d,'p',nameOf(e.a)+(e.t==='SHARES_SUPPLIERS'?' ↔ ':' → ')+nameOf(e.b));
  if(e.t==='SUPPLIES')text(d,'p',(e.year||'年份未记录')+' · '+(e.pct==null?'基准份额未记录':'基准销售份额 '+e.pct+'%')+(e.available==null?'':' · 情景可用 '+e.available.toFixed(2)+'%'));
  if(e.t==='SHARES_SUPPLIERS')text(d,'p','共同企业 '+(e.companies||[]).map(nameOf).join('、'));
  if(e.evidence)text(d,'p',e.evidence);
@@ -225,7 +225,7 @@ wireCommands();prepare(seed.nodes,seed.edges);
 const entry=new URLSearchParams(location.search),companyName=entry.get('company');
 const branchId=entry.get('branch');
 if(branchId&&byId.has(branchId)){
- selectNode(branchId,'base',true);
+ selectNode(branchId,'base',true,{direct:entry.get('view')==='direct',full:true});
 }else if(companyName){
  const company=model.nodes.find(n=>n.kind==='Company'&&n.name===companyName);
  if(company){

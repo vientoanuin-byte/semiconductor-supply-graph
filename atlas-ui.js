@@ -3,7 +3,7 @@ const previousViews=[];
 function clearViewHistory(){previousViews.length=0;el('back-view').disabled=true;}
 function rememberView(next){
  if(!next)return;
- if(focus?.id&&next.id===focus.id&&next.side===focus.side&&next.kind===focus.kind&&!!next.isolated===!!focus.isolated&&next.group===focus.group&&next.page===focus.page&&!!next.full===!!focus.full)return;
+ if(focus?.id&&next.id===focus.id&&next.side===focus.side&&next.kind===focus.kind&&!!next.isolated===!!focus.isolated&&next.group===focus.group&&next.page===focus.page&&!!next.direct===!!focus.direct&&!!next.full===!!focus.full)return;
  const camera=new Map([...panes].map(([id,p])=>[id,{zoom:p.graph.getScale(),...p.graph.getPan()}]));
  const detail=el('detail');
  const positions=branchLayout?.edited?[...branchLayout.original.keys()].map(id=>({id,...coords.get(id)})):null;
@@ -102,43 +102,67 @@ function savePref(key,value){try{localStorage.setItem('supply-atlas.'+key,value)
 function visibleSupplyRoutes(p,w,h){
  const within=q=>q.x>=5&&q.y>=5&&q.x<=w-5&&q.y<=h-5;
  const outgoing=new Map(),starts=[],routes=[];
+ // Only the last process may close a demonstration through its stage.
+ // Check the data even when a later process is off screen.
+ const continuing=new Set(p.es.filter(e=>e.t==='NEXT_PROCESS').map(e=>e.a));
  for(const stroke of p?.strokes||[]){
    if(!stroke.points.every(within))continue;
    if(stroke.e.t==='SUPPLIES')starts.push(stroke);
-   else if(pathTypes.has(stroke.e.t)){
+   else if(pathTypes.has(stroke.e.t)||stroke.e.t==='NEXT_PROCESS'){
      if(!outgoing.has(stroke.e.a))outgoing.set(stroke.e.a,[]);
      outgoing.get(stroke.e.a).push(stroke);
    }
  }
  function walk(path,seen){
    const last=path.at(-1).e;
-   if(last.t==='IN_STAGE'){routes.push(path);return;}
+   if(last.t==='IN_STAGE'){
+     if(!continuing.has(last.a)&&path.some(s=>s.e.t==='NEXT_PROCESS'))routes.push(path);
+     return;
+   }
    for(const next of outgoing.get(last.b)||[]){
      if(!seen.has(next.e.b))walk([...path,next],new Set([...seen,next.e.b]));
    }
  }
  for(const s of starts)walk([s],new Set([s.e.a,s.e.b]));
- return routes;
+ if(!routes.length)return [];
+ // Prefer more consecutive process steps, then fewer detours across the canvas.
+ const longest=Math.max(...routes.map(route=>route.length));
+ const ranked=routes.filter(route=>route.length>=longest-2).map(route=>({
+   route,steps:route.filter(s=>s.e.t==='NEXT_PROCESS').length,
+   distance:route.reduce((sum,s)=>sum+s.len,0)
+ })).sort((a,b)=>b.steps-a.steps||b.route.length-a.route.length||a.distance-b.distance);
+ const companies=new Map();
+ for(const {route} of ranked){
+   const id=route[0].e.a;
+   if(!companies.has(id))companies.set(id,route);
+ }
+ return [...companies.values()];
 }
 function animateSupplyRoute(host,path,overlay,valid){
  const canvas=text(overlay,'canvas',''),bar=text(overlay,'div','');bar.className='route-caption';
  const ids=[path[0].e.a,...path.map(s=>s.e.b)];
  overlay.dataset.nodes=ids.join(' ');overlay.dataset.edges=path.map(s=>s.e.id).join(' ');
- const tags=ids.map((id,i)=>{
-   if(i)text(bar,'small',' —'+relationVerb[path[i-1].e.t]+'→ ');
-   return text(bar,'b',nameOf(id));
- });
+ const count=text(bar,'small',''),caption=text(bar,'b','');
+ const hits=new Map(panes.get('base').nodeHits.map(q=>[q.id,q]));
+ let displayed=-1;
  const w=host.clientWidth,h=host.clientHeight,scale=devicePixelRatio,ctx=canvas.getContext('2d');
  canvas.width=w*scale;canvas.height=h*scale;ctx.scale(scale,scale);
- const start=performance.now(),step=650,finish=path.length*step+900;
+ const start=performance.now(),step=1200,finish=path.length*step+2200;
  function draw(now){
    if(!overlay.isConnected)return;
    const ms=now-start;
    if(!valid()||ms>=finish){overlay.remove();return;}
    const current=Math.min(path.length-1,Math.floor(ms/step));
    const progress=Math.min(1,(ms-current*step)/step);
-   overlay.style.opacity=String(Math.min(1,ms/140,(finish-ms)/260));
-   tags.forEach((tag,i)=>tag.classList.toggle('visited',i<=current||i===current+1&&progress>.88));
+   overlay.style.opacity=String(Math.min(1,ms/360,(finish-ms)/700));
+   const shown=Math.min(path.length,Math.floor(ms/step));
+   if(shown!==displayed){
+     displayed=shown;
+     const origin=shown>0&&w>640?nameOf(ids[0])+'　·　':'';
+     count.textContent=shown<path.length?origin+(shown+1)+' / '+path.length:'全程 '+path.length+' 步';
+     caption.textContent=shown<path.length?relationLabel(path[shown].e):nameOf(ids[0])+' → … → '+nameOf(ids.at(-2))+' · '+nameOf(ids.at(-1));
+   }
+   bar.style.setProperty('--progress',String((current+progress)/path.length));
    ctx.clearRect(0,0,w,h);ctx.fillStyle='#f7f9f366';ctx.fillRect(0,0,w,h);
    for(let i=0;i<=current;i++){
      const stroke=path[i],points=stroke.points,fraction=i<current?1:progress;
@@ -150,9 +174,19 @@ function animateSupplyRoute(host,path,overlay,valid){
      strokeRelation(ctx,segment,edgeKeys[stroke.e.t],2.3,1,3);
      if(i===current){ctx.fillStyle=edgeKeys[stroke.e.t].color;ctx.beginPath();ctx.arc(end.x,end.y,3.5,0,2*Math.PI);ctx.fill();}
    }
+   for(let i=0;i<=current+1;i++){
+     const q=hits.get(ids[i]);if(!q)continue;
+     // Reveal the original node and icon together above the muted backdrop.
+     ctx.save();ctx.beginPath();ctx.arc(q.x,q.y,q.r+1,0,2*Math.PI);ctx.clip();
+     ctx.clearRect(q.x-q.r-2,q.y-q.r-2,2*q.r+4,2*q.r+4);ctx.restore();
+     ctx.strokeStyle=i===current+1?'#1b6b54':'#418b74';
+     ctx.lineWidth=i===current+1?2:1.1;ctx.beginPath();
+     ctx.arc(q.x,q.y,q.r+2.5+(i===current+1?2*(1-progress):0),0,2*Math.PI);ctx.stroke();
+   }
    requestAnimationFrame(draw);
  }
  requestAnimationFrame(draw);
+ return finish;
 }
 function wireAtlasUI(){
  const help=el('help'),invite=el('welcome'),nextTime=el('help-pref');
@@ -176,22 +210,28 @@ function wireAtlasUI(){
  el('help-close').onclick=()=>help.close();el('show-terms').onclick=()=>{terms=true;display();};el('show-guide').onclick=()=>{terms=false;display();};
  el('back-view').onclick=backView;
  el('ask-firm').onclick=()=>selectNode('P88','base',true);el('ask-product').onclick=()=>selectNode('N20','base',true);el('ask-stage').onclick=()=>selectNode('S2','base');
- let idle=performance.now(),hintIndex=0,pulse=null;
+ const idleDelay=12000,restAfterRoute=20000;
+ let nextDemo=performance.now()+idleDelay,hintIndex=0,pulse=null;
  const hints=el('idle-hints');hints.checked=pref('idleHints')!=='off';
  const water=el('water-motion');water.checked=pref('waterMotion')!=='off';
  water.onchange=()=>savePref('waterMotion',water.checked?'on':'off');
  hints.onchange=()=>savePref('idleHints',hints.checked?'on':'off');
- function stopPulse(){idle=performance.now();pulse?.remove();pulse=null;}
+ function stopPulse(){
+   const now=performance.now();
+   nextDemo=pulse?.isConnected?now+idleDelay:Math.max(nextDemo,now+idleDelay);
+   pulse?.remove();pulse=null;
+ }
  for(const type of ['pointermove','pointerdown','keydown','wheel','scroll','visibilitychange'])document.addEventListener(type,stopPulse,{capture:true,passive:true});
  window.addEventListener('resize',stopPulse);reduceMotion.addEventListener('change',stopPulse);
  setInterval(()=>{
-   if(focus||active||pulse?.isConnected||document.hidden||help.open||!hints.checked||reduceMotion.matches||performance.now()-idle<5000)return;
+   if(focus||active||pulse?.isConnected||document.hidden||help.open||!hints.checked||reduceMotion.matches||performance.now()<nextDemo)return;
    const host=el('base'),p=panes.get('base'),w=host.clientWidth,h=host.clientHeight;
    const routes=visibleSupplyRoutes(p,w,h);
-   idle=performance.now();if(!routes.length)return;
-   const path=routes[(hintIndex++*17)%routes.length];
+   if(!routes.length){nextDemo=performance.now()+idleDelay;return;}
+   const path=routes[hintIndex++%routes.length];
    pulse=text(host,'div','');pulse.className='supply-pulse';pulse.setAttribute('aria-hidden','true');
-   animateSupplyRoute(host,path,pulse,()=>!focus&&!active&&!document.hidden&&!help.open&&hints.checked&&!reduceMotion.matches);
+   const duration=animateSupplyRoute(host,path,pulse,()=>!focus&&!active&&!document.hidden&&!help.open&&hints.checked&&!reduceMotion.matches);
+   nextDemo=performance.now()+duration+restAfterRoute;
  },350);
 }
 
