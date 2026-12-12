@@ -86,19 +86,6 @@ function layOutBranch(){
    p.scope?.edges.forEach(id=>{const e=p.edgeMap.get(id);if(e)edges.set(id,e);});
  }
  if(!rows.size)return;
- if(focus.direct){
-   // One spoke per neighbour. Multiple relations use the existing parallel lanes.
-   const host=el('base'),aspect=Math.max(.72,Math.min(1.9,host.clientWidth/host.clientHeight));
-   const ids=[...rows.keys()].filter(id=>id!==focus.id),neighbors=ids.length;
-   const radius=Math.max(225,neighbors*18),rx=radius*Math.sqrt(aspect),ry=radius/Math.sqrt(aspect);
-   const targets=[{id:focus.id,x:0,y:0}];
-   ids.forEach((id,i)=>{
-     const a=2*Math.PI*i/neighbors-(neighbors<=2&&aspect>1?0:Math.PI/2);
-     targets.push({id,x:rx*Math.cos(a),y:ry*Math.sin(a)});
-   });
-   branchLayout={direct:true,aspect,original:new Map(targets.map(t=>[t.id,{...coords.get(t.id)}])),spine:new Set()};
-   writePositions(targets);fitBranch();return;
- }
  if(rows.size>=30&&focus.kind==='node'&&layoutSectors(rows,edges))return;
  const products=[...rows.values()].filter(n=>n.kind==='Product'),depth=new Map(products.map(n=>[n.id,0]));
  for(let i=0;i<products.length;i++){
@@ -159,10 +146,6 @@ function scopeFor(pane,selector){
  const id=selector.id,kind=byId.get(id)?.kind;
  if(!pane.ids.has(id))return {ids,edges};
  ids.add(id);
- if(selector.direct){
-   for(const e of [...pane.out.get(id)||[],...pane.into.get(id)||[]])add(e);
-   return {ids,edges};
- }
  const climb=(start,index,reverse)=>{
    const queue=[...start],visited=new Set(queue);
    for(let i=0;i<queue.length;i++)for(const e of index.get(queue[i])||[]){
@@ -205,7 +188,7 @@ function prepareTiers(){
  for(const p of panes.values())p.tier=null;
  if(!focus?.isolated||focus.kind!=='node')return;
  const root=focus.id,kind=byId.get(root).kind;
- if(focus.direct||focus.full||kind==='Company'&&scopeFor(panes.get(focus.side),focus).ids.size<=26)return;
+ if(focus.full||kind==='Company'&&scopeFor(panes.get(focus.side),focus).ids.size<=26)return;
  const groups=branchGroups[kind].map(([type,title])=>{
    const records=new Map(),ids=new Set();
    for(const p of panes.values()){
@@ -279,7 +262,7 @@ function paintFocus(p){
  const restored=nn.filter(n=>!p.shown.has(n.id));if(restored.length)p.graph.setNodePositions(restored.map(n=>({id:n.id,...coords.get(n.id)})));
  p.shown=next;p.shownEdges=edgeIds;p.refreshLabels();
  const count=el(p.id==='base'?'basecount':'simcount');
- const scopeName=focus?.direct?'全部直连':focus?.kind==='node'?'供给分支':'当前选择';
+ const scopeName=focus?.kind==='node'?'供给分支':'当前选择';
  count.textContent=(scope?scopeName+(hide?' · ':' · 突出显示 '):'')+(scope?scope.ids.size:p.ns.length)+' 个节点 · '+(scope?scope.edges.size:p.es.length)+' 条关系';
  if(p.tier)count.textContent='分支共 '+scope.ids.size+' 个节点 · '+scope.edges.size+' 条关系　/　本层 '+next.size+' 个节点 · '+edgeIds.size+' 条关系';
 }
@@ -306,7 +289,7 @@ function showOverview(){
  const stageList=text(d,'div','');stageList.className='stage-nav';
  for(const n of model.nodes.filter(n=>n.kind==='Stage').sort((a,b)=>a.id.localeCompare(b.id))){
    const count=model.edges.filter(e=>e.t==='IN_STAGE'&&e.b===n.id).length;
-   const button=action(stageList,'',()=>selectNode(n.id,'base',true));
+   const button=action(stageList,'',()=>tapNode(n.id,'base'));
    text(button,'strong',nameOf(n.id));text(button,'small',count+' 道工序　↗');
  }
  const compare=text(d,'a','比较两道工序的共同供应商 →');compare.href='overlap.html';compare.className='compare-link';
@@ -358,10 +341,6 @@ function emblemRadius(p,id,zoom){
    const radius={Stage:37,Process:24,Product:13,Company:10}[byId.get(id).kind];
    return Math.max(2,Math.min(32,radius*zoom));
  }
- if(branchLayout?.direct){
-   const limit=id===focus.id?30:Math.max(11,Math.min(23,el(p.id).clientWidth/32));
-   return Math.min(limit,typeSize[byId.get(id).kind]*zoom);
- }
  const max=p.tier?(id===p.tier.root?32:21):48;
  return Math.max(2.8,Math.min(max,typeSize[byId.get(id).kind]*zoom));
 }
@@ -399,7 +378,7 @@ function buildStrokes(p,at,z){
    const t0=Math.min(.47,ra/len),t1=1-Math.min(.47,rb/len);
    const sectors=branchLayout?.sector;
    const primary=sectors&&(branchLayout.parent.get(e.a)===e.b||branchLayout.parent.get(e.b)===e.a);
-   const curved=focus?.isolated&&branchLayout&&!branchLayout.direct&&!p.tier&&!sectors&&p.scope?.ids.size<75;
+   const curved=focus?.isolated&&branchLayout&&!p.tier&&!sectors&&p.scope?.ids.size<75;
    const skip=curved&&!branchLayout.spine.has(e.a+'|'+e.b)&&Math.abs(branchLayout.vertical?dy:dx)> (branchLayout.vertical?190:290)*z;
    const pt=t=>{
      if(sectors){
@@ -481,7 +460,11 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    return projected.get(id);
  };
  const strokes=buildStrokes(p,at,zoom),foreground=strokes.filter(s=>s.lit);
- const emphasis=!!p.scope||!!active?.hits.length||!!active?.removed.size;
+ const emphasis=!!p.scope||isShockLayer(p);
+ const preview=focus?.kind==='node'&&!focus.isolated;
+ const retainContext=preview||isShockLayer(p)&&!active.rule.exit&&!p.scope;
+ const limited=e=>isShockLayer(p)&&active.changed.has(e.id)&&active.rule.rate<100;
+ const reducedStyle={...edgeKeys.SUPPLIES,color:'#b55126',dash:[5,3]};
  const frontNodes=p.scope?.ids||new Set([...(active?.hits||[]).flatMap(e=>[e.a,e.b]),...foreground.flatMap(s=>[s.e.a,s.e.b])].filter(id=>p.shown.has(id)));
  p.frontNodes=frontNodes;p.strokes=strokes;p.nodeHits=[];
  const width=s=>s.e.t==='SUPPLIES'?.85+(s.e.available??s.e.pct??0)*.019:1.25;
@@ -492,20 +475,25 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    for(let y=12;y<h;y+=24)for(let x=12;x<w;x+=24)ctx.fillRect(x,y,1.2,1.2);
  }
  for(const s of strokes)if(!s.lit){
-   const style=emphasis?{color:'#afbbb1',dash:[]}:edgeKeys[s.e.t];
+   const style=emphasis?{color:preview?'#90a39a':'#afbbb1',dash:[]}:edgeKeys[s.e.t];
    const derived=s.e.t==='CANDIDATE_INPUT'||s.e.t==='SHARES_SUPPLIERS';
    const overviewAlpha=derived ? .08 : s.len>105 ? .12 : .28;
    strokeRelation(ctx,s,style,emphasis?.7:Math.min(1.25,width(s)),emphasis?.16:zoom>.8?.48:overviewAlpha,emphasis?0:zoom>.65?2:0);
  }
  if(emphasis){
-   ctx.fillStyle='#e1e6dd';
-   for(const n of p.ns)if(p.shown.has(n.id)&&!frontNodes.has(n.id)){
+   ctx.fillStyle='#c0cfc5';
+   for(const n of p.ns)if(!retainContext&&p.shown.has(n.id)&&!frontNodes.has(n.id)){
      const {x,y}=at(n.id),r=Math.min(4.5,Math.max(1.4,typeSize[n.kind]*zoom*.40));
      ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();p.nodeHits.push({id:n.id,kind:'context',x,y,r});
    }
    const dense=foreground.length>30;
    if(!dense)for(const s of foreground)strokeRelation(ctx,s,{color:'#f9faf5',dash:[]},width(s)+4,1,0);
    for(const s of foreground){
+     if(limited(s.e)){
+       const fraction=1-active.rule.rate/100;
+       strokeRelation(ctx,s,reducedStyle,1+width(s)*fraction,dense?.6:1,dense?1.75:3);
+       continue;
+     }
      if(branchLayout?.sector){
        const related=p.hovered===s.e.id||p.hovered===s.e.a||p.hovered===s.e.b;
        const alpha=p.hovered ? .10 : s.primary ? .62 : .20;
@@ -518,32 +506,41 @@ function drawEmblems(ctx,p,zoom,pan,w,h){
    }
    if(branchLayout?.sector&&p.hovered){
      for(const s of foreground)if(p.hovered===s.e.id||p.hovered===s.e.a||p.hovered===s.e.b)
-       strokeRelation(ctx,s,edgeKeys[s.e.t],2.25,1,3.1);
+       strokeRelation(ctx,s,limited(s.e)?reducedStyle:edgeKeys[s.e.t],2.25,1,3.1);
    }
+ }
+ if(isShockLayer(p)&&!p.scope&&!active.rule.exit&&active.rule.rate===100){
+   ctx.save();ctx.strokeStyle='#b45430';ctx.lineWidth=1.65;
+   const firms=new Set(active.hits.map(e=>e.a));
+   for(const id of firms){
+     const {x,y}=at(id),r=emblemRadius(p,id,zoom)+2;
+     ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.stroke();
+   }
+   ctx.restore();
  }
  if(p.id==='sim'&&!p.scope&&active?.removed.size){
    ctx.save();ctx.strokeStyle='#8b9991';ctx.fillStyle='#f5f6f1';ctx.setLineDash([3,3]);
    for(const id of active.removed){const {x,y}=at(id),r=Math.max(5,Math.min(25,typeSize.Company*zoom));ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.fill();ctx.stroke();}
    ctx.restore();
  }
- const selected=byId.get(focus?.id);
- const nodeOrder=selected?[...p.ns.filter(n=>n.id!==selected.id),selected]:p.ns;
+ const selected=byId.get(focus?.peek||focus?.id);
+ const nodeOrder=selected?[...p.ns.filter(n=>n.id!==selected.id).sort((a,b)=>Number(frontNodes.has(a.id))-Number(frontNodes.has(b.id))),selected]:p.ns;
  for(const n of nodeOrder){
-   if(!p.shown.has(n.id)||emphasis&&!frontNodes.has(n.id))continue;
+   if(!p.shown.has(n.id)||!retainContext&&emphasis&&!frontNodes.has(n.id))continue;
    const {x,y}=at(n.id),r=emblemRadius(p,n.id,zoom);
    if(x< -r||y< -r||x>w+r||y>h+r)continue;
    p.nodeHits.push({id:n.id,kind:n.kind,x,y,r});
-   ctx.save();ctx.translate(x,y);ctx.beginPath();
+   ctx.save();if(retainContext&&!frontNodes.has(n.id))ctx.globalAlpha=preview?.38:.35;ctx.translate(x,y);ctx.beginPath();
    if(n.kind==='Product'||n.kind==='Process'){const sides=n.kind==='Product'?4:6;
      for(let i=0;i<sides;i++){const a=2*Math.PI*i/sides-Math.PI/2;const xx=r*Math.cos(a),yy=r*Math.sin(a);if(i)ctx.lineTo(xx,yy);else ctx.moveTo(xx,yy);}ctx.closePath();
    }else ctx.arc(0,0,r,0,Math.PI*2);
    ctx.fillStyle=n.kind==='Company'?(geography[n.hq]?.[1]||'#879781'):n.kind==='Product'?'#e6edda':n.kind==='Process'?'#507461':'#1e453b';
-   const lost=p.id==='sim'&&!p.scope&&active?.rule.exit&&active.lostProducts.has(n.id);
+   const lost=isShockLayer(p)&&!p.scope&&active.lostProducts.has(n.id);
    const processLeaf=p.tier&&n.kind==='Process'&&n.id!==p.tier.root;
    if(processLeaf)ctx.fillStyle='#e6efe6';
    if(lost)ctx.fillStyle='#ffded0';
    ctx.fill();ctx.lineWidth=lost?2.4:r>9?1.6:.85;ctx.strokeStyle=lost?'#aa452c':processLeaf?'#7eaa91':n.kind==='Product'?'#6d866a':'#fff';ctx.stroke();
-   if(n.id===focus?.id){ctx.beginPath();ctx.arc(0,0,r+3,0,Math.PI*2);ctx.strokeStyle='#1d644c';ctx.lineWidth=2;ctx.stroke();}
+   if(n.id===selected?.id){ctx.beginPath();ctx.arc(0,0,r+3,0,Math.PI*2);ctx.strokeStyle='#1d644c';ctx.lineWidth=2;ctx.stroke();}
    if(r>=3.8){const s=r*1.4/24;ctx.scale(s,s);ctx.translate(-12,-12);ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=r<8?3:1.8;ctx.strokeStyle=n.kind==='Product'||processLeaf?'#41624d':'#fff';ctx.stroke(processIcons.get(n.id)||penPaths[n.kind]);}
    ctx.restore();
  }
@@ -558,18 +555,19 @@ function labelLayer(id,p){
  function refresh(){
    layer.replaceChildren();marks=[];previous='';
    host.classList.toggle('tier-map',!!p.tier);
-   host.classList.toggle('sector-map',!!(focus?.isolated&&!p.tier&&focus.kind==='node'&&(focus.direct||p.scope?.ids.size>=30)));
+   host.classList.toggle('sector-map',!!(focus?.isolated&&!p.tier&&focus.kind==='node'&&(p.scope?.ids.size>=30)));
    p.hovered=null;
    toolsBar.replaceChildren();toolsBar.hidden=!p.tier;
    const sc=p.scope,subjects=new Set();
-   const comparing=!sc&&!!active&&(active.hits.length>0||active.removed.size>0);
+   const comparing=!sc&&isShockLayer(p);
+   const preview=focus?.kind==='node'&&!focus?.isolated;
    if(comparing)for(const e of active.hits){subjects.add(e.a);subjects.add(e.b);}
    if(comparing&&id==='sim'&&active.rule.exit&&active.removed.size===1){
      for(const e of p.es)if(active.survivingEdges.has(e.id))subjects.add(e.a);
    }
    const mark=(cls,title,props)=>{
      const tag=text(layer,props.jump?'button':'span',title);tag.className=cls;
-     if(props.jump){tag.type='button';tag.dataset.node=props.jump;tag.title='拖动移动簇，点击查看'+title+'分支';tag.onmousedown=tag.onpointerdown=e=>e.stopPropagation();tag.onclick=e=>{e.stopPropagation();selectNode(props.jump,id,true);};}
+     if(props.jump){tag.type='button';tag.dataset.node=props.jump;tag.title='拖动移动簇，点一次看周边，再点看'+title+'分支';tag.onmousedown=tag.onpointerdown=e=>e.stopPropagation();tag.onclick=e=>{e.stopPropagation();tapNode(props.jump,id);};}
      marks.push({tag,...props});
    };
    if(focus?.isolated&&sc&&!sc.ids.size){const note=text(layer,'p','此情景中没有保留所选分支的节点。');note.className='empty-graph';}
@@ -577,7 +575,7 @@ function labelLayer(id,p){
      for(const firm of active.removed)mark('graph-label exit-ghost',nameOf(firm)+' · 已退出',{id:firm,nodeSize:15,dy:12,priority:0});
    }
    for(const [key,g] of clusterInfo){
-     if(sc||comparing)continue;
+     if(sc&&!preview||comparing&&active.rule.exit)continue;
      mark('graph-label cluster-title',key==='unplaced'?'工序待归属':nameOf(key),{anchor:p.ids.has(key)?key:null,pt:g.point,offset:-g.ry-13,priority:2,jump:p.ids.has(key)?key:null});
    }
    if(p.tier){
@@ -595,34 +593,37 @@ function labelLayer(id,p){
      }
      for(const [node,caption] of tier.captions){
        const root=node===tier.root;
-       const tag=root?text(layer,'span',''):action(layer,'',()=>selectNode(node,id,true));
+       const tag=root?text(layer,'span',''):action(layer,'',()=>tapNode(node,id));
        tag.className='tier-caption'+(root?' tier-root':'');tag.dataset.node=node;
        tag.title=nameOf(node)+' · '+caption;
        text(tag,'strong',nameOf(node));text(tag,'small',caption);
        if(!root){
          const capture=e=>{e.stopPropagation();p.ignoreClickUntil=performance.now()+450;};
          for(const type of ['pointerdown','mousedown','pointerup','mouseup','dblclick'])tag.addEventListener(type,capture);
-         tag.onclick=e=>{capture(e);selectNode(node,id,true);};
+         tag.onclick=e=>{capture(e);tapNode(node,id);};
        }
        marks.push({id:node,tag,tier:true,root});
      }
    }
    for(const n of p.tier?[]:p.ns){
-     if(!p.shown.has(n.id)||sc&&!sc.ids.has(n.id)||comparing&&!subjects.has(n.id))continue;
-     const stage=n.kind==='Stage',process=n.kind==='Process',subject=n.id===focus?.id||subjects.size<=4&&subjects.has(n.id);
-     const denseArea=!focus?.direct&&sc&&sc.ids.size>24&&['Process','Stage'].includes(byId.get(focus?.id)?.kind);
-     if(!sc&&process&&!subject)continue;
-     const loss=comparing&&id==='sim'&&active.rule.exit&&active.lostProducts.has(n.id);
+     if(!p.shown.has(n.id)||sc&&!sc.ids.has(n.id)&&!(preview&&n.kind==='Stage')||comparing&&!subjects.has(n.id)&&(active.rule.exit||n.kind!=='Stage'))continue;
+     const stage=n.kind==='Stage',process=n.kind==='Process',subject=n.id===(focus?.peek||focus?.id)||subjects.size<=4&&subjects.has(n.id);
+     const denseArea=sc&&sc.ids.size>24&&['Process','Stage'].includes(byId.get(focus?.id)?.kind);
+     if((!sc||preview)&&process)continue;
+     const loss=comparing&&active.lostProducts.has(n.id);
      mark('graph-label '+(loss?'market-loss':stage?'stage-title':process?'cluster-title':subject?'active-name':''),nameOf(n.id)+(loss?' · 列名供给归零':''),{
-       id:n.id,jump:stage&&!sc?n.id:null,nodeSize:stage&&!sc?-typeSize[n.kind]:typeSize[n.kind],dy:stage&&!sc?-8:8,priority:loss||subject?0:stage?1:process?2:sc||comparing?4:7,min:denseArea&&!stage&&!process?.85:sc||subject||stage||comparing?0:.85});
+       id:n.id,jump:stage&&(!sc||preview)?n.id:null,nodeSize:stage&&(!sc||preview)?-typeSize[n.kind]:typeSize[n.kind],dy:stage&&(!sc||preview)?-8:8,priority:loss||subject?0:stage?1:process?2:sc||comparing?4:7,min:denseArea&&!stage&&!process?.85:sc||subject||stage||comparing?0:.85});
    }
-   const visible=p.es.filter(e=>p.shownEdges.has(e.id)&&(sc?sc.edges.has(e.id):!comparing||p.changed.has(e.id)));
+   const visible=p.es.filter(e=>p.shownEdges.has(e.id)&&(sc?sc.edges.has(e.id):!comparing||p.changed.has(e.id)&&active.rule.exit));
    relationLegend(legend,new Set(visible.map(e=>e.t)));legend.hidden=!visible.length;
-   if(comparing&&id==='sim'&&active.rule.exit){
-     legend.hidden=false;text(legend,'span','◌  已退出').className='exit-key';
+   if(isShockLayer(p)){
+     legend.hidden=false;
+     if(active.rule.exit)text(legend,'span','◌  已退出').className='exit-key';
+     else if(active.rule.rate===100)text(legend,'span','○  涉及断供的企业').className='loss-key';
+     else text(legend,'span','限供后保留 '+Number((100-active.rule.rate).toFixed(1))+'%').className='cut-key';
      if(active.lostProducts.size)text(legend,'span','◇  当期失去全部列名供应商').className='loss-key';
    }
-   const inspected=focus?.kind==='edge'?p.edgeMap.get(focus.id):comparing&&active.hits.length===1?p.edgeMap.get(active.hits[0].id):null;
+   const inspected=focus?.kind==='edge'?p.edgeMap.get(focus.id):!sc&&active?.hits.length===1?p.edgeMap.get(active.hits[0].id):null;
    if(inspected){
      const value=inspected.available??inspected.pct;
      if(value!=null)mark('edge-tag',Number(value.toFixed(2))+'%',{id:inspected.a,to:inspected.b,dy:-13,edge:inspected,priority:1});
@@ -633,13 +634,13 @@ function labelLayer(id,p){
  function draw(now=performance.now()){
    const z=p.graph.getScale()/devicePixelRatio,pan=p.graph.getPan(),w=host.clientWidth,h=host.clientHeight;
    const dt=Math.min(64,Math.max(0,now-lastTime));lastTime=now;
-   const water=id==='base'&&!active&&!focus&&!document.hidden&&!reduceMotion.matches&&el('water-motion').checked;
-   if(water&&!p.pointerHeld&&!spring&&!host.querySelector('.supply-pulse')&&!el('help').open)phase+=dt;
+   const water=id==='base'&&!active&&(!focus||focus.kind==='node'&&!focus.isolated)&&!document.hidden&&!reduceMotion.matches&&el('water-motion').checked;
+   if(water&&!focus&&!p.pointerHeld&&!spring&&!host.querySelector('.supply-pulse')&&!el('help').open)phase+=dt;
    p.waterTime=water?phase/1000:null;
    const key=[z,pan.x,pan.y,w,h,coordinateVersion,p.hovered,p.waterTime].join('/');
    if(previous!==key){
      previous=key;drawEmblems(ctx,p,z,pan,w,h);const occupied=[];
-     const budget=branchLayout?.direct?Infinity:Math.max(7,Math.min(34,Math.floor(w*h/21000)));
+     const budget=Math.max(7,Math.min(34,Math.floor(w*h/21000)));
      let nodeLabels=0;
      for(const m of marks){
        let q=m.anchor?coords.get(m.anchor):m.pt||coords.get(m.id);if(m.to){const b=coords.get(m.to);q={x:(q.x+b.x)/2,y:(q.y+b.y)/2};}
@@ -654,17 +655,18 @@ function labelLayer(id,p){
          m.tag.style.top=(side?py:py+radius+4)+'px';
          continue;
        }
-       const x=(q.x-pan.x)*z+w/2;
-       const pad=branchLayout?.direct&&m.id?emblemRadius(p,m.id,z)+4:Math.min(48,(m.nodeSize||0)*z);
+       let x=(q.x-pan.x)*z+w/2;
+       const pad=Math.min(48,(m.nodeSize||0)*z);
        let y=(q.y-pan.y+(m.offset||0))*z+h/2+(m.dy||0)+pad;
        let hidden=z<(m.min||0)||x<0||x>w||y<0||y>h||m.priority>2&&nodeLabels>=budget;
        if(!hidden){const half=Math.min(95,6+[...m.tag.textContent].reduce((a,c)=>a+(c.charCodeAt(0)>127?5.6:3.4),0));
+         if(m.priority===0)x=Math.min(w-half-2,Math.max(half+2,x));
          const box={l:x-half,r:x+half,t:y-8,b:y+8};
          const collides=()=>occupied.some(o=>box.l<o.r&&box.r>o.l&&box.t<o.b&&box.b>o.t);
          // At reading zoom a caption may yield to a nearby glyph, never cover it.
          const overlapsBall=()=>p.nodeHits.some(n=>n.id!==m.id&&n.x+n.r+2>box.l&&n.x-n.r-2<box.r&&n.y+n.r+2>box.t&&n.y-n.r-2<box.b);
          hidden=collides()||(!p.scope&&m.priority>2&&overlapsBall());
-         if(hidden&&(m.priority<=2||p.scope?.ids.size<=12||branchLayout?.direct)){
+         if(hidden&&(m.priority<=2||p.scope?.ids.size<=12)){
            for(const offset of [16,-16,32,-32]){
              box.t=y+offset-8;box.b=y+offset+8;
              if(box.t>=0&&box.b<h&&!collides()){y+=offset;hidden=false;break;}
@@ -688,7 +690,7 @@ function labelLayer(id,p){
  };
  host.onpointerleave=()=>{cancelAnimationFrame(pointerFrame);p.hovered=null;tip.hidden=true;};
  const resize=new ResizeObserver(()=>{
-   if(p.id==='base'&&(branchLayout?.sector||branchLayout?.direct)){
+   if(p.id==='base'&&(branchLayout?.sector)){
      const aspect=Math.max(.72,Math.min(1.9,host.clientWidth/host.clientHeight));
      if(Math.abs(aspect-branchLayout.aspect)>.12){restoreLayout();layOutBranch();}else fitBranch();
      return;
@@ -714,10 +716,10 @@ function stopSpring(){
 function beginDrag(p,id){
  stopSpring();
  const start=coords.get(id),kind=byId.get(id).kind,sector=branchLayout?.sector;
- const groupOf=n=>branchLayout?.direct?focus.id:sector?.get(n)??layoutGroup.get(n);
+ const groupOf=n=>sector?.get(n)??layoutGroup.get(n);
  const isRoot=focus?.isolated&&focus.id===id;
- const whole=isRoot&&(kind==='Stage'||kind==='Process'||p.tier||branchLayout?.direct);
- const isHub=branchLayout?.direct?isRoot:kind==='Process'||kind==='Stage'||(sector?.get(id)===id);
+ const whole=isRoot&&(kind==='Stage'||kind==='Process'||p.tier);
+ const isHub=kind==='Process'||kind==='Stage'||(sector?.get(id)===id);
  const siblings=[...p.shown].filter(n=>groupOf(n)===groupOf(id));
  const anchor=!isHub&&groupOf(id)!==id&&p.shown.has(groupOf(id))?coords.get(groupOf(id)):null;
  const radius=anchor?Math.max(85,...siblings.map(n=>Math.hypot(coords.get(n).x-anchor.x,coords.get(n).y-anchor.y)))+32:Infinity;
@@ -795,11 +797,11 @@ function renderPane(id,ns,es,changed=new Set()){
    if(evt.target?.closest?.('.tier-caption'))return;
    if(performance.now()<=p.ignoreClickUntil)return;
    const hit=pickInk(p,evt);
-   if(hit?.edge)selectEdge(hit.edge,id);else if(hit?.node)selectNode(hit.node,id,true);else if(focus)backView();
+   if(hit?.edge)selectEdge(hit.edge,id);else if(hit?.node)tapNode(hit.node,id);else if(focus)backView();
  }
  click.updateCallback('onNodeClick',(_n,_hits,evt)=>pick(evt));
  click.updateCallback('onCanvasClick',pick);
- click.updateCallback('onNodeDoubleClick',n=>{if(performance.now()>p.ignoreClickUntil)selectNode(n.id,id,true);});
+ click.updateCallback('onNodeDoubleClick',n=>{if(performance.now()>p.ignoreClickUntil)tapNode(n.id,id);});
  click.updateCallback('onRelationshipClick',(_r,_hits,evt)=>pick(evt));
  p.ignoreClickUntil=0;p.stopGestures=bindGestures(p);labelLayer(id,p);
  if(!active)requestAnimationFrame(()=>{if(panes.get(id)===p&&!focus)graph.fit([...p.ids],{animated:false});});
@@ -838,9 +840,9 @@ function stageEvidence(id,p,detail){
  const isStage=byId.get(id).kind==='Stage';
  const processEdges=isStage?(p.into.get(id)||[]).filter(e=>e.t==='IN_STAGE'):[];
  const processes=isStage?processEdges.map(e=>e.a):[id];
- const scope=p.scope,companies=[...scope.ids].filter(v=>byId.get(v)?.kind==='Company').length;
+ const scope=scopeFor(p,{kind:'node',id}),companies=[...scope.ids].filter(v=>byId.get(v)?.kind==='Company').length;
  text(detail,'p',(isStage?'阶段覆盖图 · '+processes.length+' 道工序':'工序投入图')+' · '+companies+' 家已列名供应企业');
- if(p.tier)text(detail,'p',isStage?'点工序查看投入产品。各工序的企业数分别去重，一家企业可以出现在多道工序。':'点产品查看下属细类及直接供应商。').className='muted';
+ if(p.tier&&!focus?.peek)text(detail,'p',isStage?'点工序查看投入产品。各工序的企业数分别去重，一家企业可以出现在多道工序。':'点产品查看下属细类及直接供应商。').className='muted';
  // Prefer the documented EUV example when present, then choose a path from surviving edges.
  const ordered=[...processes].sort((a,b)=>Number(b==='N25')-Number(a==='N25')||a.localeCompare(b));
  for(const process of ordered){
@@ -868,33 +870,55 @@ function stageEvidence(id,p,detail){
  }
  text(detail,'p','当前情景中没有可连接到该处的已列名供给路径。');
 }
-function selectNode(id,side='base',isolated=Boolean(focus?.isolated),options={}){
+function tapNode(id,side){
+ const same=focus?.kind==='node'&&focus.id===id&&focus.side===side&&!focus.peek;
+ if(same&&focus.isolated)return;
+ if(same||focus?.peek===id&&focus.peekSide===side){selectNode(id,side,true,{full:!panes.get(side)?.tier});return;}
+ // A first click within an isolated view keeps its layout, edited positions and camera.
+ selectNode(id,side,false,{inPlace:!!focus?.isolated});
+}
+function selectNode(id,side='base',isolated=false,options={}){
  const p=panes.get(side);if(!p?.ids.has(id))return;
  const full=options.full??(isolated&&!p.tier&&!options.group);
- selection=id;choose({kind:'node',id,side,isolated,...options,full});const n=byId.get(id),d=el('detail');d.dataset.selected='true';d.replaceChildren();
+ selection=id;
+ if(options.inPlace){
+   const next={...focus,peek:id,peekSide:side};
+   rememberView(next);focus=next;panes.forEach(pane=>pane.refreshLabels());
+ }else choose({kind:'node',id,side,isolated,...options,full});
+ const n=byId.get(id),d=el('detail');d.dataset.selected='true';d.replaceChildren();
+ const back=text(d,'a','↑ 回到图谱');back.className='jump-network';back.href='#panes';
  text(d,'div',(side==='sim'?'政策情景':'基准网络')+' / '+kinds[n.kind]+'  '+id).className='eyebrow';text(d,'h2',nameOf(id));
  if(n.hq)text(d,'p','总部地域 · '+(geography[n.hq]?.[0]||n.hq));const toolsBox=text(d,'div','');toolsBox.className='tools';
- const direct=!!options.direct,edges=[...p.out.get(id)||[],...p.into.get(id)||[]];
- const neighbors=new Set(edges.map(e=>e.a===id?e.b:e.a));
- const outside=[...neighbors].filter(other=>!p.scope.ids.has(other)).length;
- if(!direct)action(toolsBox,isolated?'还原周边':'仅看此分支',()=>{selectNode(id,side,!isolated);if(isolated)fitBranch();});
- const toggle=action(toolsBox,direct?'查看供给分支':'全部直连 · '+neighbors.size,()=>selectNode(id,side,true,{direct:!direct,full:true}));
- toggle.dataset.view=direct?'supply':'direct';
- toggle.title=direct?'按供给关系展开多层路径':'查看所有直接相连的节点，包括共享供应商与候选投入';
+ const edges=[...p.out.get(id)||[],...p.into.get(id)||[]];
+ const scope=scopeFor(p,{kind:'node',id});
+ action(toolsBox,isolated?'还原周边':'仅看此分支',()=>{selectNode(id,side,!isolated,{full:!isolated});if(isolated)fitBranch();});
  action(toolsBox,'返回全图',()=>clearFocus());
- if(!direct&&isolated&&(p.tier||n.kind!=='Company'||p.scope.ids.size>26))action(toolsBox,p.tier?'展开全部关系':'按层浏览',()=>selectNode(id,side,true,{full:!!p.tier}));
+ if(isolated&&(p.tier||n.kind!=='Company'||p.scope.ids.size>26))action(toolsBox,p.tier?'展开全部关系':'按层浏览',()=>selectNode(id,side,true,{full:!!p.tier}));
  if(n.kind==='Company')action(toolsBox,'模拟企业退出',()=>{configurePolicy('exit',id);el('policy').requestSubmit();});
  const scopeHint={
-   Stage:'从阶段回溯所属工序、投入产品和供应企业。',
-   Process:'回溯投入产品和供应企业，另列所属阶段与直接前后工序。',
-   Product:'向上追溯细分类和供应商，向下查看产品归类、投入工序与阶段。',
-   Company:'沿供应产品、产品分类和投入工序追踪到所属阶段。'
+   Stage:'逐级回溯所属工序、投入产品和供应企业。',
+   Process:'产品分类逐级追到供应商。前后工序各走一步，共享供应商不向外展开。',
+   Product:'回溯细分类和供应商，向下查看产品归类、投入工序与阶段。',
+   Company:'沿产品、分类和投入工序追踪到阶段。候选企业联系列在邻居表中。'
  };
- const why=direct?'中心是'+nameOf(id)+'，周围是全部 '+neighbors.size+' 个直接邻居。同一对节点可有多条关系。'
-   :scopeHint[n.kind]+(outside?'另有 '+outside+' 个直接邻居仅通过共享供应商或候选投入相连，可点「全部直连」查看。':'');
- text(d,'p',why).className='scope-hint';
- if(!direct&&(n.kind==='Stage'||n.kind==='Process'))stageEvidence(id,p,d);
- const paths=direct?[]:chainPaths(id,p);
+ text(d,'p',(isolated?'供给分支 · ':'再点此节点进入分支。')+scopeHint[n.kind]).className='scope-hint';
+ nodeInsights(d,p,id,edges,scope,options.neighbors);
+ if(n.kind==='Process'){
+   const ordered=edges.filter(e=>e.t==='NEXT_PROCESS');
+   const cross=edges.filter(e=>e.t==='SHARES_SUPPLIERS'&&!scope.ids.has(e.a===id?e.b:e.a));
+   if(ordered.length){
+     const before=ordered.filter(e=>e.b===id).map(e=>nameOf(e.a)),after=ordered.filter(e=>e.a===id).map(e=>nameOf(e.b));
+     text(d,'h3','工序边界');
+     if(before.length)text(d,'p','前序　'+before.join('、'));
+     if(after.length)text(d,'p','后续　'+after.join('、'));
+   }
+   if(cross.length){
+     const note=text(d,'details','');text(note,'summary','仅共享供应商的工序 · '+cross.length);
+     for(const e of cross)action(note,nameOf(e.a===id?e.b:e.a)+' · '+(e.companies||[]).length+' 家共同供应商',()=>selectEdge(e,side));
+   }
+ }
+ if(n.kind==='Stage'||n.kind==='Process')stageEvidence(id,p,d);
+ const paths=chainPaths(id,p);
  if(paths.length){text(d,'h3','供应链路径 · '+paths.length);
    const appendPath=(parent,path)=>{
      const edges=path.slice(1).flatMap((to,i)=>(p.out.get(path[i])||[]).filter(e=>e.b===to&&(e.t==='SUPPLIES'||pathTypes.has(e.t))));
@@ -906,14 +930,13 @@ function selectNode(id,side='base',isolated=Boolean(focus?.isolated),options={})
  }
  const m=seed.meta[id];if(m?.aliases?.length)text(d,'p','别名 · '+m.aliases.join('、')).className='muted';
  if(m?.description){const info=text(d,'details','');text(info,'summary','产品定义与数据年份');text(info,'p',[m.year,m.description].filter(Boolean).join(' · '));}
- const list=text(d,'details','');list.open=direct||n.kind!=='Company'&&!p.tier;text(list,'summary','直连关系 · '+edges.length);
- for(const e of edges)action(list,relationLabel(e),()=>selectEdge(e,side));
  if(isolated)fitBranch();
- if((direct||p.tier||branchLayout?.sector)&&matchMedia('(max-width:690px)').matches){
+ if(isolated&&(p.tier||branchLayout?.sector)&&matchMedia('(max-width:690px)').matches){
    const board=el(side).closest('article'),bounds=board.getBoundingClientRect();
    if(bounds.top<0||bounds.bottom>innerHeight)board.scrollIntoView({block:'start'});
  }
- if(!matchMedia('(max-width:690px)').matches)el('inspector').parentElement.scrollTop=el('inspector').offsetTop-el('inspector').parentElement.offsetTop;
+ el('inspector').scrollTop=0;
+ el('inspector').parentElement.scrollTop=0;
 }
 function relationLabel(e){
  return nameOf(e.a)+' —'+relationVerb[e.t]+(e.t==='SHARES_SUPPLIERS'?'— ':'→ ')+nameOf(e.b);
@@ -924,4 +947,3 @@ function selectEdge(e,side){
  action(toolsBox,nameOf(e.a),()=>selectNode(e.a,side));action(toolsBox,nameOf(e.b),()=>selectNode(e.b,side));action(toolsBox,'返回全图',()=>clearFocus());
 }
 function locate(id){if(!byId.has(id))return;selectNode(id,'base');fitBranch();}
-

@@ -1,7 +1,7 @@
 'use strict';
 const el=id=>document.getElementById(id);
 const seed=JSON.parse(el('snapshot').textContent);
-const zz={N20:'EUV 光刻机',N21:'干式 ArF 光刻机',N22:'浸没式 ArF 光刻机',N19:'光刻设备',N79:'存储器测试设备',N80:'片上系统测试设备',N120:'测试设备'};
+const zz={N8:'晶体生长炉',N9:'晶体加工设备',N20:'EUV 光刻机',N21:'干式 ArF 光刻机',N22:'浸没式 ArF 光刻机',N19:'光刻设备',N79:'存储器测试设备',N80:'片上系统测试设备',N120:'测试设备'};
 const kinds={Company:'企业',Product:'产品',Process:'工序',Stage:'阶段'};
 const relations={SUPPLIES:'企业供给',IS_TYPE_OF:'产品分类',USED_IN:'投入工序',IN_STAGE:'生产阶段',NEXT_PROCESS:'工序先后',CANDIDATE_INPUT:'候选投入依赖',SHARES_SUPPLIERS:'共享供应商'};
 const geography={USA:['美国','#4485bc'],JPN:['日本','#d07887'],NLD:['荷兰','#de9e48'],DEU:['德国','#9267bf'],CHN:['中国大陆','#be6350'],TWN:['中国台湾','#48a89b'],KOR:['韩国','#747eb6'],SGP:['新加坡','#89ad59'],FRA:['法国','#c97dad'],GBR:['英国','#9a7756'],ISR:['以色列','#4399a6'],AUT:['奥地利','#998067'],CHE:['瑞士','#ad78a6'],ITA:['意大利','#9c9b49'],CAN:['加拿大','#bb8775'],SWE:['瑞典','#64a9ba'],MYS:['马来西亚','#aa76be'],HUN:['匈牙利','#a89263'],BLR:['白俄罗斯','#75a389'],CZE:['捷克','#96a875'],LUX:['卢森堡','#a69db1']};
@@ -63,10 +63,18 @@ function prepare(ns,es){
 }
 function inspectEdge(e){if(!e)return;const d=el('detail');d.replaceChildren();text(d,'strong',relations[e.t]);text(d,'p',nameOf(e.a)+(e.t==='SHARES_SUPPLIERS'?' ↔ ':' → ')+nameOf(e.b));
  if(e.t==='SUPPLIES')text(d,'p',(e.year||'年份未记录')+' · '+(e.pct==null?'基准份额未记录':'基准销售份额 '+e.pct+'%')+(e.available==null?'':' · 情景可用 '+e.available.toFixed(2)+'%'));
+ if(e.t==='SUPPLIES'&&active?.changed.has(e.id))text(d,'p','目标供给强度 · 基准 100% → 情景 '+Number((100-active.rule.rate).toFixed(1))+'%');
  if(e.t==='SHARES_SUPPLIERS')text(d,'p','共同企业 '+(e.companies||[]).map(nameOf).join('、'));
  if(e.evidence)text(d,'p',e.evidence);
- if(e.t==='CANDIDATE_INPUT')text(d,'p','由产品投入关系推导的候选企业连接。');
- const file=e.t==='SUPPLIES'?'provision.csv':e.t==='IN_STAGE'?'inputs.csv':'sequence.csv';
+ if(e.t==='CANDIDATE_INPUT'){
+   const p=panes.get(focus?.side||'base');
+   for(const [firm,product] of [[e.a,e.up],[e.b,e.down]]){
+     const record=p.out.get(firm)?.find(x=>x.t==='SUPPLIES'&&x.b===product);
+     if(record)text(d,'p',nameOf(firm)+' → '+nameOf(product)+' · '+(record.year||'年份未列'));
+   }
+   text(d,'p','依据两端企业的产品和设备用途推断投入方向，采购双方和订单尚未核实。');
+ }
+ const file=e.t==='SUPPLIES'||e.t==='CANDIDATE_INPUT'?'provision.csv':e.t==='IN_STAGE'?'inputs.csv':'sequence.csv';
  const a=text(d,'a',e.t==='SHARES_SUPPLIERS'?'查看 ETO 数据依据':'查看原表 '+file);a.href=e.t==='SHARES_SUPPLIERS'?'https://eto.tech/dataset-docs/chipexplorer/':'https://github.com/georgetown-cset/eto-supply-chain/blob/98dcb7821ff96d723a2ca4ff0feed77e591b204e/data/'+file;a.target='_blank';a.rel='noopener';
 }
 function readRule(){
@@ -162,18 +170,35 @@ function arrangeExit(result){
  exitPositions=new Map([...slots.keys()].map(id=>[id,coords.get(id)]));
  for(const [id,point] of slots)coords.set(id,point);
 }
+function isShockLayer(p){
+ return p.id==='sim'&&!!active&&(active.removed.size>0||active.rule.rate>0&&active.hits.length>0);
+}
+function updateImpactBars(result){
+ const {hits,rule,removed}=result,count=hits.length,rate=count?rule.rate:0;
+ for(const after of [false,true]){
+   const bar=el(after?'after-impact':'before-impact');bar.hidden=false;bar.replaceChildren();
+   const keep=after?100-rate:100;
+   const title=rule.exit&&removed.size?(after?removed.size+' 家退出 · 移除 '+count+' 条供给':removed.size+' 家目标企业 · 原有 '+count+' 条供给'):
+    !count?'未命中供给记录':!after?count+' 条目标供给 · 原始强度':rate===100?'切断 '+count+' 条供给':rate===0?'未削减 · 供给不变':count+' 条供给削减 '+rate+'%';
+   text(bar,'span',title);
+   if(count){text(bar,'strong','保留 '+Number(keep.toFixed(1))+'%');bar.style.setProperty('--keep',keep+'%');}
+   bar.classList.toggle('is-cut',after&&rate>0);bar.classList.toggle('no-hits',!count);
+   bar.title='保留率仅针对本次选中的供给记录，按设置的削减强度计算。';
+ }
+}
 function apply(){
  preview();
  clearViewHistory();stopSpring();restoreLayout();restoreExitPositions();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=false;panelToggle('filters','filter-panel',false);
  active=simulate(readRule());el('comparison').hidden=false;el('panes').classList.add('split');el('result').hidden=false;
  if(active.rule.exit&&active.removed.size===1)arrangeExit(active);
- renderPane('base',model.nodes,model.edges,active.changed);
+ renderPane('base',model.nodes,model.edges);
  el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
- renderPane('sim',active.nodes,active.edges,active.rule.exit?active.survivingEdges:active.changed);el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
+ renderPane('sim',active.nodes,active.edges,active.rule.exit?active.survivingEdges:active.rule.rate?active.changed:new Set());el('simcount').textContent=active.nodes.length+' 个节点 · '+active.edges.length+' 条关系';
+ updateImpactBars(active);
  document.querySelector('.workspace').classList.toggle('exit-mode',active.rule.exit);
  const affected=new Set(active.hits.flatMap(e=>[e.a,e.b]));
  if(active.rule.exit)targets(active.rule).firms.forEach(id=>affected.add(id));
- const focusIds=affected.size?[...affected]:model.nodes.map(n=>n.id);
+ const focusIds=affected.size&&affected.size<60?[...affected]:model.nodes.map(n=>n.id);
  if(active.rule.exit&&active.removed.size===1){
    const extra=active.edges.filter(e=>active.survivingEdges.has(e.id)).map(e=>e.a);
    focusIds.push(...new Set(extra));
@@ -181,11 +206,14 @@ function apply(){
  fitComparison(focusIds);
  const box=el('summary');box.replaceChildren();const {markets,rule}=active;
  text(box,'p',[rule.exit?'节点退出':'供给收缩 '+rule.rate+'%',rule.region,rule.firm&&nameOf(rule.firm),rule.product&&nameOf(rule.product),rule.process&&nameOf(rule.process),rule.year].filter(Boolean).join(' · '));
+ if(!rule.exit&&active.hits.length)text(box,'p',rule.rate===100?'断供记录从右图移除。':rule.rate>0?'右图橙色虚线表示限供，保留供给关系，节点数和关系数不变。':'本次强度为零，两侧网络一致。');
  text(box,'p',active.hits.length+' 条供给记录命中，'+markets.filter(m=>m.loss>30+1e-8).length+' 个产品－年份的已知暴露超过 30%。');
  text(box,'p',active.isolated+' 个产品－年份失去全部已列名供给关系。');
  const multiBefore=markets.filter(m=>m.originsBefore>=2).length,multiAfter=markets.filter(m=>m.originsAfter>=2).length;
  text(box,'p','命中的 '+markets.length+' 个产品－年份中，至少有两个总部地域供货的数量：'+multiBefore+' → '+multiAfter+'。');
- const output=text(box,'details','');output.open=true;text(output,'summary','产品影响明细 · '+markets.length);
+ const inferred=model.edges.length-active.edges.length-(rule.rate===100?active.hits.length:0);
+ if(inferred>0)text(box,'p','另有 '+inferred+' 条候选投入或共享供应商关系失去依据，已同步移除。');
+ const output=text(box,'details','');output.open=markets.length<=12;text(output,'summary','产品影响明细 · '+markets.length);
  const table=text(output,'table',''),head=text(table,'tr','');
  for(const title of ['产品 / 年份','列名企业','已知暴露'])text(head,'th',title);
  for(const m of markets){const tr=text(table,'tr','');if(!m.afterFirms)tr.className='lost-market';text(tr,'td',nameOf(m.id)+' '+(m.year||'年份未列'));text(tr,'td',m.beforeFirms+' → '+m.afterFirms);text(tr,'td',Number(m.loss.toFixed(2))+'%');}
@@ -195,6 +223,7 @@ function apply(){
 function reset(){
  document.querySelector('.workspace').classList.remove('exit-mode');
  clearViewHistory();stopSpring();restoreLayout();restoreExitPositions();focus=null;selection=null;queryRevision++;showOverview();el('overview').disabled=true;
+ el('before-impact').hidden=el('after-impact').hidden=true;
  active=null;el('comparison').hidden=true;el('panes').classList.remove('split');el('result').hidden=true;destroyPane('sim');
  renderPane('base',model.nodes,model.edges);el('basecount').textContent=model.nodes.length+' 个节点 · '+model.edges.length+' 条关系';
 }
@@ -225,7 +254,8 @@ wireCommands();prepare(seed.nodes,seed.edges);
 const entry=new URLSearchParams(location.search),companyName=entry.get('company');
 const branchId=entry.get('branch');
 if(branchId&&byId.has(branchId)){
- selectNode(branchId,'base',true,{direct:entry.get('view')==='direct',full:true});
+ const neighbors=['direct','neighbors'].includes(entry.get('view'));
+ selectNode(branchId,'base',!neighbors,{neighbors,full:!neighbors});
 }else if(companyName){
  const company=model.nodes.find(n=>n.kind==='Company'&&n.name===companyName);
  if(company){

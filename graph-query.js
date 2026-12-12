@@ -71,7 +71,7 @@ function queryResults(rows,origin){
  const controls=text(d,'div','');controls.className='tools';
  if(items.length)action(controls,'仅看结果',()=>{choose({kind:'rows',ids,edges,isolated:true});fitBranch();});action(controls,'返回全图',()=>clearFocus());
  if(!items.length){text(d,'p','没有匹配记录。');return;}
- const append=(parent,item)=>{const e=item.e;action(parent,e?nameOf(e.a)+' —'+relationVerb[e.t]+'→ '+nameOf(e.b)+(e.year?' · '+e.year:''):nameOf(item.id)+' · '+kinds[byId.get(item.id).kind],()=>e?selectEdge(e,'base'):locate(item.id)).className='query-row';};
+ const append=(parent,item)=>{const e=item.e;action(parent,e?relationLabel(e)+(e.year?' · '+e.year:''):nameOf(item.id)+' · '+kinds[byId.get(item.id).kind],()=>e?selectEdge(e,'base'):locate(item.id)).className='query-row';};
  items.slice(0,30).forEach(i=>append(d,i));
  if(items.length>30){const more=text(d,'details','');text(more,'summary','其余 '+(items.length-30)+' 条');items.slice(30).forEach(i=>append(more,i));}
 }

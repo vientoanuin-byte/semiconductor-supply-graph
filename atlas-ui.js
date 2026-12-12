@@ -3,7 +3,7 @@ const previousViews=[];
 function clearViewHistory(){previousViews.length=0;el('back-view').disabled=true;}
 function rememberView(next){
  if(!next)return;
- if(focus?.id&&next.id===focus.id&&next.side===focus.side&&next.kind===focus.kind&&!!next.isolated===!!focus.isolated&&next.group===focus.group&&next.page===focus.page&&!!next.direct===!!focus.direct&&!!next.full===!!focus.full)return;
+ if(focus?.id&&next.id===focus.id&&next.side===focus.side&&next.kind===focus.kind&&!!next.isolated===!!focus.isolated&&next.group===focus.group&&next.page===focus.page&&next.peek===focus.peek&&next.peekSide===focus.peekSide&&!!next.full===!!focus.full)return;
  const camera=new Map([...panes].map(([id,p])=>[id,{zoom:p.graph.getScale(),...p.graph.getPan()}]));
  const detail=el('detail');
  const positions=branchLayout?.edited?[...branchLayout.original.keys()].map(id=>({id,...coords.get(id)})):null;
@@ -13,7 +13,7 @@ function rememberView(next){
 }
 function backView(){
  const view=previousViews.pop();if(!view){clearFocus();return;}
- stopSpring();queryRevision++;choose(view.focus,false);selection=view.focus?.id||null;
+ stopSpring();queryRevision++;choose(view.focus,false);selection=view.focus?.peek||view.focus?.id||null;
  if(view.positions&&branchLayout){writePositions(view.positions);branchLayout.edited=true;}
  const d=el('detail');d.replaceChildren(...view.content);
  if(view.selected)d.dataset.selected='true';else delete d.dataset.selected;
@@ -51,7 +51,7 @@ function bindGestures(p){
    if(moved)moveDrag((e.clientX-grab.x)/grab.scale,(e.clientY-grab.y)/grab.scale);
    finishGrab();suppressUntil=performance.now()+380;p.ignoreClickUntil=suppressUntil;
    e.preventDefault();e.stopImmediatePropagation();
-   if(!moved)selectNode(node,p.id,true);
+   if(!moved)tapNode(node,p.id);
  },opts);
  for(const type of ['pointercancel','lostpointercapture'])host.addEventListener(type,e=>{
    if(grab?.pointer===e.pointerId){finishGrab();suppressUntil=performance.now()+300;p.ignoreClickUntil=suppressUntil;}
@@ -99,55 +99,48 @@ const guideSteps=[
 ];
 function pref(key){try{return localStorage.getItem('supply-atlas.'+key);}catch{return null;}}
 function savePref(key,value){try{localStorage.setItem('supply-atlas.'+key,value);}catch{}}
+// A candidate is justified by two independently observed product records.
+// These edges form a directed motif. Never splice them into a fictitious transaction chain.
 function visibleSupplyRoutes(p,w,h){
- const within=q=>q.x>=5&&q.y>=5&&q.x<=w-5&&q.y<=h-5;
- const outgoing=new Map(),starts=[],routes=[];
- // Only the last process may close a demonstration through its stage.
- // Check the data even when a later process is off screen.
- const continuing=new Set(p.es.filter(e=>e.t==='NEXT_PROCESS').map(e=>e.a));
- for(const stroke of p?.strokes||[]){
-   if(!stroke.points.every(within))continue;
-   if(stroke.e.t==='SUPPLIES')starts.push(stroke);
-   else if(pathTypes.has(stroke.e.t)||stroke.e.t==='NEXT_PROCESS'){
-     if(!outgoing.has(stroke.e.a))outgoing.set(stroke.e.a,[]);
-     outgoing.get(stroke.e.a).push(stroke);
+ const inside=q=>q.x>=4&&q.y>=4&&q.x<=w-4&&q.y<=h-4;
+ const visible=(p.strokes||[]).filter(s=>s.points.every(inside));
+ const products=new Map(),buyers=new Map();
+ for(const s of visible)if(s.e.t==='SUPPLIES')products.set(s.e.a+'|'+s.e.b,s);
+ for(const stroke of visible){
+   const e=stroke.e;if(e.t!=='CANDIDATE_INPUT')continue;
+   const up=products.get(e.a+'|'+e.up),down=products.get(e.b+'|'+e.down);
+   if(!up||!down)continue;
+   const key=e.b+'|'+e.down;
+   if(!buyers.has(key))buyers.set(key,[]);
+   buyers.get(key).push({stroke,up,down});
+ }
+ const routes=[];
+ for(const rows of buyers.values()){
+   for(let i=0;i<rows.length;i++){
+     const a=rows[i],b=rows.find(r=>r.stroke.e.a!==a.stroke.e.a&&r.up.e.b!==a.up.e.b);
+     if(b&&a.up.e.b>b.up.e.b)continue;
+     routes.push(b?[a.up,b.up,a.down,a.stroke,b.stroke]:[a.up,a.down,a.stroke]);
    }
  }
- function walk(path,seen){
-   const last=path.at(-1).e;
-   if(last.t==='IN_STAGE'){
-     if(!continuing.has(last.a)&&path.some(s=>s.e.t==='NEXT_PROCESS'))routes.push(path);
-     return;
-   }
-   for(const next of outgoing.get(last.b)||[]){
-     if(!seen.has(next.e.b))walk([...path,next],new Set([...seen,next.e.b]));
-   }
- }
- for(const s of starts)walk([s],new Set([s.e.a,s.e.b]));
- if(!routes.length)return [];
- // Prefer more consecutive process steps, then fewer detours across the canvas.
- const longest=Math.max(...routes.map(route=>route.length));
- const ranked=routes.filter(route=>route.length>=longest-2).map(route=>({
-   route,steps:route.filter(s=>s.e.t==='NEXT_PROCESS').length,
-   distance:route.reduce((sum,s)=>sum+s.len,0)
- })).sort((a,b)=>b.steps-a.steps||b.route.length-a.route.length||a.distance-b.distance);
- const companies=new Map();
- for(const {route} of ranked){
-   const id=route[0].e.a;
-   if(!companies.has(id))companies.set(id,route);
- }
- return [...companies.values()];
+ // Alternate downstream firms before comparing other equipment makers.
+ return routes.sort((x,y)=>y.length-x.length||x[0].e.a.localeCompare(y[0].e.a));
 }
 function animateSupplyRoute(host,path,overlay,valid){
  const canvas=text(overlay,'canvas',''),bar=text(overlay,'div','');bar.className='route-caption';
- const ids=[path[0].e.a,...path.map(s=>s.e.b)];
+ const ids=[...new Set(path.flatMap(s=>[s.e.a,s.e.b]))];
+ const candidates=path.filter(s=>s.e.t==='CANDIDATE_INPUT');
+ const upstream=candidates.map(s=>s.e.a),downstream=candidates[0].e.b;
  overlay.dataset.nodes=ids.join(' ');overlay.dataset.edges=path.map(s=>s.e.id).join(' ');
  const count=text(bar,'small',''),caption=text(bar,'b','');
+ const summary=text(overlay,'div','');summary.className='firm-caption';
+ text(summary,'small','企业联系 · 依据产品用途推断');
+ text(summary,'b',upstream.map(nameOf).join('、')+' ⇢ '+nameOf(downstream));
+ text(summary,'small','虚线为候选投入，采购关系待核实');
  const hits=new Map(panes.get('base').nodeHits.map(q=>[q.id,q]));
  let displayed=-1;
  const w=host.clientWidth,h=host.clientHeight,scale=devicePixelRatio,ctx=canvas.getContext('2d');
  canvas.width=w*scale;canvas.height=h*scale;ctx.scale(scale,scale);
- const start=performance.now(),step=1200,finish=path.length*step+2200;
+ const start=performance.now(),step=2600,finish=path.length*step+2800;
  function draw(now){
    if(!overlay.isConnected)return;
    const ms=now-start;
@@ -158,9 +151,10 @@ function animateSupplyRoute(host,path,overlay,valid){
    const shown=Math.min(path.length,Math.floor(ms/step));
    if(shown!==displayed){
      displayed=shown;
-     const origin=shown>0&&w>640?nameOf(ids[0])+'　·　':'';
-     count.textContent=shown<path.length?origin+(shown+1)+' / '+path.length:'全程 '+path.length+' 步';
-     caption.textContent=shown<path.length?relationLabel(path[shown].e):nameOf(ids[0])+' → … → '+nameOf(ids.at(-2))+' · '+nameOf(ids.at(-1));
+     const e=path[shown]?.e,guess=e?.t==='CANDIDATE_INPUT';
+     count.textContent=e?(shown+1)+' / '+path.length+'　'+(guess?'用途推断':(e.year||'')+' 供给记录'):'候选投入';
+     caption.textContent=e?(guess?nameOf(e.a)+' ⇢ '+nameOf(e.b)+' · '+nameOf(e.up)+' 用于制备'+nameOf(e.down):relationLabel(e)):upstream.map(nameOf).join('、')+' ⇢ '+nameOf(downstream);
+     bar.classList.toggle('is-inferred',guess||!e);
    }
    bar.style.setProperty('--progress',String((current+progress)/path.length));
    ctx.clearRect(0,0,w,h);ctx.fillStyle='#f7f9f366';ctx.fillRect(0,0,w,h);
@@ -174,14 +168,30 @@ function animateSupplyRoute(host,path,overlay,valid){
      strokeRelation(ctx,segment,edgeKeys[stroke.e.t],2.3,1,3);
      if(i===current){ctx.fillStyle=edgeKeys[stroke.e.t].color;ctx.beginPath();ctx.arc(end.x,end.y,3.5,0,2*Math.PI);ctx.fill();}
    }
-   for(let i=0;i<=current+1;i++){
-     const q=hits.get(ids[i]);if(!q)continue;
+   const seen=new Set(path.slice(0,current+1).flatMap(s=>[s.e.a,s.e.b]));
+   const labels=[];
+   for(const id of seen){
+     const q=hits.get(id);if(!q)continue;
+     const target=id===path[current].e.b,hot=target||id===path[current].e.a;
      // Reveal the original node and icon together above the muted backdrop.
      ctx.save();ctx.beginPath();ctx.arc(q.x,q.y,q.r+1,0,2*Math.PI);ctx.clip();
      ctx.clearRect(q.x-q.r-2,q.y-q.r-2,2*q.r+4,2*q.r+4);ctx.restore();
-     ctx.strokeStyle=i===current+1?'#1b6b54':'#418b74';
-     ctx.lineWidth=i===current+1?2:1.1;ctx.beginPath();
-     ctx.arc(q.x,q.y,q.r+2.5+(i===current+1?2*(1-progress):0),0,2*Math.PI);ctx.stroke();
+     ctx.strokeStyle=hot?'#1b6b54':'#418b74';
+     ctx.lineWidth=hot?2:1.1;ctx.beginPath();
+     ctx.arc(q.x,q.y,q.r+2.5+(target?2*(1-progress):0),0,2*Math.PI);ctx.stroke();
+     if(q.kind==='Company')labels.push({id,q,hot});
+   }
+   ctx.font='600 12px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
+   for(const {id,q,hot} of labels){
+     const title=nameOf(id),width=ctx.measureText(title).width+14;
+     const x=Math.min(w-width/2-4,Math.max(width/2+4,q.x));
+     const y=[-1,1,-2,2].map(sign=>q.y+sign*(q.r+19)).find(y=>y>11&&y<h-11&&
+       !labels.some(o=>o.y&&Math.abs(y-o.y)<23&&Math.abs(x-o.x)<(o.width+width)/2+2)&&
+       ![...seen].some(n=>{const z=hits.get(n);return z&&Math.abs(y-z.y)<z.r+11&&Math.abs(x-z.x)<width/2+z.r;}));
+     if(y===undefined)continue;
+     Object.assign(labels.find(l=>l.id===id),{x,y,width});
+     ctx.fillStyle=hot?'#174f43':'#fbfdf9';ctx.beginPath();ctx.roundRect(x-width/2,y-10,width,20,5);ctx.fill();
+     ctx.fillStyle=hot?'white':'#19483d';ctx.fillText(title,x,y);
    }
    requestAnimationFrame(draw);
  }
@@ -221,17 +231,28 @@ function wireAtlasUI(){
    nextDemo=pulse?.isConnected?now+idleDelay:Math.max(nextDemo,now+idleDelay);
    pulse?.remove();pulse=null;
  }
- for(const type of ['pointermove','pointerdown','keydown','wheel','scroll','visibilitychange'])document.addEventListener(type,stopPulse,{capture:true,passive:true});
+ for(const type of ['pointermove','pointerdown','keydown','wheel','scroll','visibilitychange'])document.addEventListener(type,e=>{
+   if(e.type==='pointermove'&&pulse?.dataset.manual==='true')return;
+   stopPulse();
+ },{capture:true,passive:true});
  window.addEventListener('resize',stopPulse);reduceMotion.addEventListener('change',stopPulse);
- setInterval(()=>{
-   if(focus||active||pulse?.isConnected||document.hidden||help.open||!hints.checked||reduceMotion.matches||performance.now()<nextDemo)return;
+ const play=el('play-firms');
+ function demo(manual=false){
+   if(focus||active||pulse?.isConnected||document.hidden||help.open||!manual&&(!hints.checked||reduceMotion.matches||performance.now()<nextDemo))return;
    const host=el('base'),p=panes.get('base'),w=host.clientWidth,h=host.clientHeight;
    const routes=visibleSupplyRoutes(p,w,h);
-   if(!routes.length){nextDemo=performance.now()+idleDelay;return;}
+   if(!routes.length){nextDemo=performance.now()+idleDelay;return false;}
    const path=routes[hintIndex++%routes.length];
-   pulse=text(host,'div','');pulse.className='supply-pulse';pulse.setAttribute('aria-hidden','true');
-   const duration=animateSupplyRoute(host,path,pulse,()=>!focus&&!active&&!document.hidden&&!help.open&&hints.checked&&!reduceMotion.matches);
+   pulse=text(host,'div','');pulse.className='supply-pulse';pulse.dataset.manual=String(manual);pulse.setAttribute('aria-hidden','true');
+   const duration=animateSupplyRoute(host,path,pulse,()=>!focus&&!active&&!document.hidden&&!help.open&&(manual||hints.checked&&!reduceMotion.matches));
    nextDemo=performance.now()+duration+restAfterRoute;
- },350);
+   return true;
+ }
+ play.onclick=()=>{
+   if(focus||active)return;
+   stopPulse();
+   if(demo(true)===false){fitBranch();setTimeout(()=>demo(true),250);}
+ };
+ setInterval(()=>demo(),350);
 }
 
